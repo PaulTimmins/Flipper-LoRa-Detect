@@ -2,7 +2,7 @@ CC ?= cc
 CFLAGS ?= -O2 -std=c11 -Wall -Wextra -Werror -pedantic
 LDLIBS = -lm
 
-all: host_detect test_detector host_payload test_payload test_report test_protocol test_capture
+all: host_detect test_detector host_payload test_payload test_report test_protocol test_capture test_channel_catalog
 host_detect: host_detect.c ../app/detector.c ../app/detector.h
 	$(CC) $(CFLAGS) host_detect.c ../app/detector.c $(LDLIBS) -o $@
 test_detector: test_detector.c ../app/detector.c ../app/detector.h
@@ -17,8 +17,11 @@ test_protocol: test_protocol.c public_chat_vectors.h ../app/protocol.c ../app/mc
 	$(CC) $(CFLAGS) test_protocol.c ../app/protocol.c ../app/mc_public.c ../app/identity_name.c ../app/payload.c $(LDLIBS) -o $@
 test_capture: test_capture.c ../app/capture_codec.h
 	$(CC) $(CFLAGS) test_capture.c -o $@
+test_channel_catalog: test_channel_catalog.c ../app/channel_catalog.c ../app/channel_catalog.h ../catalog/channels.bin ../app/protocol.c ../app/mc_public.c ../app/payload.c
+	$(CC) $(CFLAGS) test_channel_catalog.c ../app/channel_catalog.c ../app/protocol.c ../app/mc_public.c ../app/payload.c ../app/identity_name.c $(LDLIBS) -o $@
 check: all
 	./test_capture
+	./test_channel_catalog
 	./test_detector
 	./test_payload
 	./test_report
@@ -28,5 +31,5 @@ check: all
 	python3 check_transmit.py
 	python3 check_identity.py
 clean:
-	rm -f host_detect test_detector host_payload test_payload test_report test_protocol test_capture
+	rm -f host_detect test_detector host_payload test_payload test_report test_protocol test_capture test_channel_catalog
 .PHONY: all check clean

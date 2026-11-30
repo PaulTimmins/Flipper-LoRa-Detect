@@ -12,14 +12,16 @@ for?". It turns out the Flipper can do a lot more than that.
 
 ## Install without compiling
 
-Download **lora_detect-1.5.1.fap** for official firmware 1.5.1, or **lora_detect-1.4.3.fap** for official 1.4.3, from [Releases](https://github.com/PaulTimmins/Flipper-LoRa-Detect/releases).
+Download **lora_detect-1.5.1.fap** for official firmware 1.5.1, or **lora_detect-1.4.3.fap** for official 1.4.3, plus optional **channels.bin**, from [Releases](https://github.com/PaulTimmins/Flipper-LoRa-Detect/releases).
 In qFlipper File Manager, copy it to **SD Card → apps → Sub-GHz**, then launch
 **Apps → Sub-GHz → LoRa Detect** on your Flipper. No compiler, Python, or Codex needed.
+Copy `channels.bin` to **SD Card → apps_data → lora_detect** for catalogue-based
+MeshCore channel decoding.
 
 Release builds target **official firmware 1.4.3 and 1.5.1** separately. Flipper external apps embed a firmware API version; a major API change requires a matching rebuild. Future firmware updates may therefore need another release.
 See the [installation guide](docs/INSTALL.md) for setup, updates, compatibility,
 and TX limitations. Public GitHub builds run the synthetic tests; private RF
-captures are not distributed. Tags matching the app version (for example `v0.9`)
+captures are not distributed. Tags matching the app version (for example `v0.10`)
 automatically publish a prerelease after tests and the pinned SDK builds succeed.
 
 ## How reception works
@@ -205,7 +207,7 @@ The MT LongFast chat option tries only the public LongFast PSK/channel hash, and
 packet passes CRC. It can label node info, routing, traceroute query/reply, neighbor,
 position, telemetry and text traffic, with a short chat preview on screen and full text in the phone log. Private
 channels and PKI messages remain opaque. CRC is not sender authentication. MeshCore
-Public chat uses its standard public key and checks the two-byte channel MAC before displaying text. The optional **MC hashtag** setting starts empty; enter a name such as `#pikachu-messages` to decode that MeshCore channel alongside Public, or clear the field and select Done to disable it. The app derives the channel key from the hashtag and checks the channel hash and two-byte MAC before displaying text. The MAC does not authenticate the sender name. Hashtag names are guessable, so these channels are public in practice. Chat options apply to the next capture. MeshCore status/login/telemetry requests are encrypted: only their outer request/reply type is
+Public chat uses its standard public key and checks the two-byte channel MAC before displaying text. The optional **MC hashtag** setting starts empty; enter a name such as `#pikachu-messages` to decode that MeshCore channel alongside Public, or clear the field and select Done to disable it. The app derives the channel key from the hashtag and checks the channel hash and two-byte MAC before displaying text. The optional SD-side [channel catalogue](catalog/README.md) adds community hashtag names and `#pikachu-messages`; it reads only the matching precomputed hash bucket and confirms the MAC before labeling text. It does not load the catalogue into decoder RAM. The MAC does not authenticate the sender name. Hashtag names are guessable, so these channels are public in practice. Chat options apply to the next capture. MeshCore status/login/telemetry requests are encrypted: only their outer request/reply type is
 visible. Unencrypted MeshCore discovery exposes the query tag and a replying node's
 public-key prefix, not its name unless an advert provides one.
 
@@ -410,6 +412,21 @@ anyone with a Flipper can now read them. Raw captures contain whatever was on th
 `captures/` is gitignored. Don't publish captures without scrubbing them.
 
 ## Decoder performance and validation
+
+For a complete MeshCore SF7 packet with a failed CRC, the on-device decoder now
+tries a bounded soft-metric correction search: at most 12 low-cost alternative
+nibbles and four changes per candidate. It includes the received CRC nibbles,
+rebuilds the payload after a match, and checks the CRC and packet structure again.
+Among CRC-matching repairs, a matching MeshCore Public or configured hashtag
+channel MAC takes precedence over soft-metric cost. During the first MeshCore
+payload blocks, the decoder also scores the version, type, length, and route
+path; that weak format score breaks ties between otherwise similar timing
+passes. It never rejects an unfamiliar packet by itself.
+Packets beyond the stored metric window, packets without a CRC, and Meshtastic
+packets are not searched. A repaired result is labeled **tentative** (`repair?`
+on screen, `crc_repaired_tentative` in logs), because a 16-bit CRC match found
+after searching alternatives is not independent authentication. The three saved
+RAW captures did not yield a new repair; field recovery rate remains unmeasured.
 
 The on-device decoder uses integer cyclic correlation, soft deinterleaving/Hamming
 correction, and CRC. It does not use FFTs or verify Ed25519 signatures. Most work is

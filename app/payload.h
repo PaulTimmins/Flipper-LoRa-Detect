@@ -3,7 +3,7 @@
 #include <stddef.h>
 
 #define LORA_PAYLOAD_SAMPLES 1024
-#define LORA_PAYLOAD_PULSES  256
+#define LORA_PAYLOAD_PULSES  160
 #define LORA_PAYLOAD_NIBBLES 514
 #define LORA_PAYLOAD_METRICS 268
 
@@ -18,10 +18,16 @@ typedef struct {
     uint8_t length, coding_rate, decoded_bytes, sf;
     bool payload_complete, crc_present;
     uint16_t received_crc, computed_crc;
+    /* A bounded soft-metric search found a CRC-consistent candidate.
+     * It remains tentative; CRC alone does not authenticate a correction. */
+    bool crc_repaired;
+    uint8_t crc_corrections;
+    /* Weak protocol prior from the first decoded payload block. */
+    uint8_t format_score;
     float quality;
     int8_t packet_type;
     uint8_t hops, node_type, combined_copies;
-    char name[33], detail[48], text[240];
+    char name[33], channel_name[33], detail[48], text[240];
     bool public_mac_ok;
     uint32_t request_id;
     bool meshtastic;
@@ -54,6 +60,8 @@ typedef struct {
     LoraPayloadResult result;
     bool (*cancelled)(void*); /* optional, checked at each symbol for prompt shutdown */
     LoraPayloadCallback callback;
+    /* Optional independent channel-MAC check for CRC repair ranking. */
+    bool (*channel_mac)(LoraPayloadResult*, void*);
     void* context;
 } LoraPayload;
 
@@ -66,6 +74,8 @@ void lora_payload_feed(LoraPayload*, bool high, uint32_t duration);
 void lora_payload_end(LoraPayload*);
 /* Strict bounds-checked protocol parsing, also usable by desktop tests. */
 bool lora_payload_describe(LoraPayloadResult*);
+/* Bounded MeshCore-only recovery for a complete, failed-CRC payload. */
+bool lora_payload_recover_crc(LoraPayload*);
 
 /* Prefer independently CRC-checked, structurally valid, then better-correlated results. */
 bool lora_payload_better(const LoraPayloadResult* candidate, const LoraPayloadResult* previous);

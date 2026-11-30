@@ -16,6 +16,9 @@ static void decoded(const LoraPayloadResult* r, void* ctx) {
         assert(r->packet_type == -1);
     if(r->status == LoraPayloadCrcOk)
         assert(r->payload_complete && r->crc_present && r->received_crc == r->computed_crc);
+    if(r->crc_repaired)
+        assert(r->status == LoraPayloadDamaged && r->crc_corrections &&
+               r->received_crc == r->computed_crc);
     unsigned i = 0;
     for(; i < result_count; ++i)
         if(best[i].detection_time == r->detection_time) break;

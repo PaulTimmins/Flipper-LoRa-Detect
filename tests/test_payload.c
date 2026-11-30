@@ -4,6 +4,73 @@
 #include <string.h>
 #include <stdio.h>
 
+static uint16_t test_crc16(const uint8_t* data, unsigned length) {
+    uint16_t crc = 0;
+    for(unsigned i = 0; i < length; ++i) {
+        crc ^= (uint16_t)data[i] << 8;
+        for(unsigned bit = 0; bit < 8; ++bit)
+            crc = (crc << 1) ^ ((crc & 0x8000) ? 0x1021 : 0);
+    }
+    return crc;
+}
+
+static const uint8_t recovery_clear[20] = {
+    0x15, 0x00, 0x11, 0x52, 0x10, 0x27, 0x88, 0x03, 0x54, 0x29,
+    0x80, 0x63, 0x91, 0x35, 0x0b, 0xe1, 0x7a, 0x53, 0x26, 0x42};
+static bool recovery_validator(LoraPayloadResult* r, void* context) {
+    unsigned* calls = context;
+    ++*calls;
+    return r->length == sizeof(recovery_clear) &&
+           !memcmp(r->data, recovery_clear, sizeof(recovery_clear));
+}
+static void prepare_crc_recovery(LoraPayload* p, const unsigned* errors, unsigned count) {
+    lora_payload_init(p, NULL, NULL);
+    p->has_crc = true;
+    p->result.length = sizeof(recovery_clear);
+    p->result.sf = 7;
+    p->result.payload_complete = true;
+    p->result.crc_present = true;
+    p->need = 2 * sizeof(recovery_clear) + 4;
+    p->nibble_count = p->need;
+    unsigned whitening = 255;
+    for(unsigned i = 0; i < sizeof(recovery_clear); ++i) {
+        unsigned encoded = recovery_clear[i] ^ whitening;
+        p->nibbles[2 * i] = encoded & 15;
+        p->nibbles[2 * i + 1] = encoded >> 4;
+        unsigned fb =
+            ((whitening >> 7) ^ (whitening >> 5) ^ (whitening >> 4) ^ (whitening >> 3)) & 1;
+        whitening = ((whitening << 1) | fb) & 255;
+    }
+    uint16_t crc = test_crc16(recovery_clear, sizeof(recovery_clear) - 2) ^
+                   recovery_clear[sizeof(recovery_clear) - 1] ^
+                   (recovery_clear[sizeof(recovery_clear) - 2] << 8);
+    for(unsigned i = 0; i < 4; ++i)
+        p->nibbles[2 * sizeof(recovery_clear) + i] = (crc >> (4 * i)) & 15;
+    for(unsigned i = 0; i < p->need; ++i) {
+        for(unsigned v = 0; v < 16; ++v)
+            p->metrics[i][v] = -127;
+        p->metrics[i][p->nibbles[i]] = 0;
+    }
+    for(unsigned i = 0; i < count; ++i) {
+        unsigned pos = errors[i], correct = p->nibbles[pos];
+        p->nibbles[pos] ^= 1;
+        p->metrics[pos][correct] = -1;
+        p->metrics[pos][p->nibbles[pos]] = 0;
+    }
+    whitening = 255;
+    for(unsigned i = 0; i < sizeof(recovery_clear); ++i) {
+        p->result.data[i] =
+            (p->nibbles[2 * i] | (p->nibbles[2 * i + 1] << 4)) ^ whitening;
+        unsigned fb =
+            ((whitening >> 7) ^ (whitening >> 5) ^ (whitening >> 4) ^ (whitening >> 3)) & 1;
+        whitening = ((whitening << 1) | fb) & 255;
+    }
+    p->result.received_crc = p->nibbles[40] | (p->nibbles[41] << 4) |
+                             (p->nibbles[42] << 8) | (p->nibbles[43] << 12);
+    p->result.computed_crc = test_crc16(p->result.data, 18) ^ p->result.data[19] ^
+                             (p->result.data[18] << 8);
+}
+
 int main(void) {
     LoraPayloadResult r = {0};
     r.length = 111;
@@ -83,10 +150,57 @@ int main(void) {
     LoraPayloadResult full = p->result;
     full.payload_complete = true;
     assert(lora_payload_better(&full, &p->result));
+    LoraPayloadResult prior = p->result;
+    prior.format_score = 4;
+    assert(lora_payload_better(&prior, &p->result));
+    prior.quality = -1;
+    assert(!lora_payload_better(&prior, &p->result));
     lora_payload_init(p, NULL, NULL);
     p->active = p->header = true;
     lora_payload_end(p);
     assert(p->result.status == LoraPayloadHeaderFailed && !p->result.decoded_bytes);
+    static const unsigned two_errors[] = {8, 33};
+    prepare_crc_recovery(p, two_errors, 2);
+    unsigned validator_calls = 0;
+    p->channel_mac = recovery_validator;
+    p->context = &validator_calls;
+    assert(lora_payload_recover_crc(p));
+    assert(validator_calls && p->result.public_mac_ok);
+    assert(p->result.crc_repaired && p->result.crc_corrections == 2);
+    assert(p->result.received_crc == p->result.computed_crc);
+    assert(!memcmp(p->result.data, recovery_clear, sizeof(recovery_clear)));
+    static const unsigned four_errors[] = {8, 15, 33, 42};
+    prepare_crc_recovery(p, four_errors, 4);
+    for(unsigned pos = 4; pos <= 14; pos += 2) {
+        if(pos == 8) continue;
+        p->metrics[pos][p->nibbles[pos] ^ 1] = -2; /* plausible wrong decoys */
+    }
+    assert(lora_payload_recover_crc(p));
+    assert(p->result.crc_corrections == 4);
+    assert(!memcmp(p->result.data, recovery_clear, sizeof(recovery_clear)));
+    static const unsigned crc_error[] = {41};
+    prepare_crc_recovery(p, crc_error, 1);
+    assert(lora_payload_recover_crc(p) && p->result.crc_corrections == 1);
+    assert(!memcmp(p->result.data, recovery_clear, sizeof(recovery_clear)));
+    prepare_crc_recovery(p, NULL, 0);
+    assert(!lora_payload_recover_crc(p) && !p->result.crc_repaired);
+    static const unsigned too_many[] = {8, 10, 15, 33, 42};
+    prepare_crc_recovery(p, too_many, 5);
+    uint8_t damaged[sizeof(recovery_clear)];
+    memcpy(damaged, p->result.data, sizeof(damaged));
+    assert(!lora_payload_recover_crc(p) && !p->result.crc_repaired);
+    assert(!memcmp(p->result.data, damaged, sizeof(damaged)));
+    prepare_crc_recovery(p, two_errors, 2);
+    p->has_crc = false;
+    assert(!lora_payload_recover_crc(p) && !p->result.crc_repaired);
+    p->has_crc = true;
+    p->result.meshtastic = true;
+    assert(!lora_payload_recover_crc(p));
+    p->result.meshtastic = false;
+    p->result.length = 133;
+    p->need = 2 * p->result.length + 4;
+    p->nibble_count = p->need;
+    assert(!lora_payload_recover_crc(p));
     free(p);
     puts("PASS payload parser bounds, malformed frames, unsupported PHY, and reset");
 }

@@ -19,6 +19,10 @@ int main(void) {
     assert(strstr(out, "Signal: -73 dBm"));
     assert(strstr(out, "910.5250 MHz"));
     assert(strstr(out, "UNVERIFIED (CRC failed)"));
+    r.crc_repaired = true;
+    assert(lora_report_format(out, sizeof(out), &r, "Unknown", 0, 1000, "Advertisement"));
+    assert(strstr(out, "CRC repaired by soft search; tentative"));
+    r.crc_repaired = false;
     r.status = LoraPayloadCrcOk;
     r.name[0] = 0;
     assert(lora_report_format(out, sizeof(out), &r, "Unknown time", 0, 1000, "Unknown"));

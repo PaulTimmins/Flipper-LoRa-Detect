@@ -20,6 +20,7 @@ dist/
 /tests/test_protocol
 
 /tests/test_capture
+/tests/test_channel_catalog
 
 # Device identity backups contain private keys; never publish them.
 identity.bin

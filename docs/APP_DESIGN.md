@@ -483,3 +483,37 @@ name. Host tests compare key generation to independent cryptography results.
 The setting starts empty and is saved separately in `hashtag.bin` (versioned saved struct). A leading `#` and 2–32 printable ASCII bytes are required; blank disables it. The 16-byte group key is `SHA256(UTF8(hashtag))[:16]`; the routing hash is `SHA256(key)[0]`. The decoder checks the hash and two-byte HMAC over ciphertext before AES-128 ECB decryption. Public remains independent and enabled by default. The decoded type and phone log identify hashtag traffic, with the sender still unverified. `#pikachu-messages` derives key `bb769dc431cacf66f6a5fe1243900c0d` and hash `0x51`; an independently encrypted packet fixture checks the parser.
 
 Release artifacts are built separately against official 1.4.3 and 1.5.1 SDKs. FAP API major-version checks prevent a single binary from reliably spanning breaking firmware API changes. The release uses firmware-specific filenames and checksums.
+
+### Bounded MeshCore CRC candidate search
+
+When a complete SF7 MeshCore packet fails its payload CRC, the decoder ranks
+alternative nibble values by the stored soft metrics. It keeps the 12 cheapest
+alternatives and examines distinct-position combinations of up to four, using
+precomputed syndrome changes to avoid recomputing CRC for every combination.
+The fixed bound is at most 793 leaf candidates. A match must be materialized
+into dewhitened bytes and pass the existing structural parser before it is
+committed. Failed searches leave the original bytes alone. A matching candidate
+retains damaged/tentative status, with a separate repair flag and correction
+count; it is never counted as an untouched CRC-valid packet. This deliberately
+does not run for Meshtastic, no-CRC packets, or packets longer than the stored
+metric window. The list state is on the decoder worker stack rather than adding
+a persistent allocation to `LoraPayload`.
+
+### SD channel catalogue (v0.10)
+
+The optional `channels.bin` is a frozen CC0 `meshcore-channels` snapshot plus
+`#pikachu-messages`, packaged with each release for
+`/ext/apps_data/lora_detect/channels.bin`. A build script derives each hashtag
+key, calculates `SHA256(key)[0]`, and writes 256 sorted buckets with offset
+indexing. The app opens the file once on the decoder worker and reads only the
+bucket matching a structurally parsed MeshCore group packet. It tries at most
+32 entries from at most 2 KB of bucket data; the current maximum is 23 entries.
+Only a valid two-byte channel MAC causes a name and text to be displayed.
+Public and the saved custom hashtag take precedence and keep working if the
+file is absent or malformed. SD I/O stays outside the recursive CRC search;
+catalogue MAC matches can still rank completed timing-pass results.
+
+The pulse-history ring was reduced from 256 to 160 entries after official
+firmware 1.5.1 showed a 26,416-byte largest free block, too small for the old
+decoder workspace. Live reception with the catalogue loaded retained roughly
+9 KB free heap and at least 1.17 KB unused decoder stack.

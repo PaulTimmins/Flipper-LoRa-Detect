@@ -47,6 +47,7 @@ jobs:
           Path('release/RELEASE_NOTES.md').write_text(notes.read_text())
           PY
           cp app/dist/lora_detect.fap release/lora_detect-${{ matrix.firmware }}.fap
+          cp catalog/channels.bin release/channels.bin
       - uses: actions/upload-artifact@v4
         with:
           name: lora-detect-official-${{ matrix.firmware }}
@@ -69,7 +70,7 @@ jobs:
         run: |
           cp docs/INSTALL.md LICENSE release/
           cd release
-          sha256sum lora_detect-*.fap > SHA256SUMS.txt
+          sha256sum lora_detect-*.fap channels.bin > SHA256SUMS.txt
       - name: Publish experimental prerelease
         env:
           GH_TOKEN: ${{ github.token }}
@@ -79,4 +80,4 @@ jobs:
           gh release create "$RELEASE_TAG" --verify-tag --prerelease \
             --title "LoRa Detect $RELEASE_TAG — experimental" \
             --notes-file release/RELEASE_NOTES.md \
-            release/lora_detect-*.fap release/SHA256SUMS.txt release/INSTALL.md release/LICENSE
+            release/lora_detect-*.fap release/channels.bin release/SHA256SUMS.txt release/INSTALL.md release/LICENSE

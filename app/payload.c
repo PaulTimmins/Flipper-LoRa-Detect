@@ -164,6 +164,195 @@ static uint16_t crc16(const uint8_t* data, unsigned length) {
     return crc;
 }
 
+#define CRC_LIST_CANDIDATES 12
+#define CRC_LIST_DEPTH      4
+typedef struct {
+    uint16_t position, delta;
+    uint8_t value, penalty;
+} CrcCandidate;
+typedef struct {
+    LoraPayload* payload;
+    CrcCandidate candidates[CRC_LIST_CANDIDATES];
+    uint8_t chosen[CRC_LIST_DEPTH], best[CRC_LIST_DEPTH];
+    uint16_t syndrome, best_penalty;
+    unsigned count, checks, best_depth;
+    bool cancelled, best_mac;
+    /* Shared scratch: recursive search frames must stay small on the 4 KB
+     * decoder thread stack. */
+    LoraPayloadResult trial;
+} CrcSearch;
+
+static uint8_t corrected_nibble(const CrcSearch* s, unsigned position, unsigned depth) {
+    for(unsigned j = 0; j < depth; ++j) {
+        const CrcCandidate* c = &s->candidates[s->chosen[j]];
+        if(c->position == position) return c->value;
+    }
+    return s->payload->nibbles[position];
+}
+
+static bool materialize_crc_candidate(const CrcSearch* s, unsigned depth, LoraPayloadResult* r) {
+    unsigned n = r->length, whitening = 255;
+    for(unsigned i = 0; i < n; ++i) {
+        r->data[i] = (corrected_nibble(s, 2 * i, depth) |
+                      (corrected_nibble(s, 2 * i + 1, depth) << 4)) ^
+                     whitening;
+        unsigned fb =
+            ((whitening >> 7) ^ (whitening >> 5) ^ (whitening >> 4) ^ (whitening >> 3)) & 1;
+        whitening = ((whitening << 1) | fb) & 255;
+    }
+    r->received_crc = corrected_nibble(s, 2 * n, depth) |
+                      (corrected_nibble(s, 2 * n + 1, depth) << 4) |
+                      (corrected_nibble(s, 2 * n + 2, depth) << 8) |
+                      (corrected_nibble(s, 2 * n + 3, depth) << 12);
+    r->computed_crc = crc16(r->data, n - 2) ^ r->data[n - 1] ^ (r->data[n - 2] << 8);
+    return r->computed_crc == r->received_crc;
+}
+
+static void search_crc_candidates(
+    CrcSearch* s,
+    unsigned next,
+    unsigned depth,
+    unsigned wanted,
+    uint16_t delta,
+    uint16_t penalty) {
+    if(s->cancelled || (s->best_mac && penalty >= s->best_penalty)) return;
+    if(depth == wanted) {
+        ++s->checks;
+        if((s->checks & 63) == 0 && s->payload->cancelled &&
+           s->payload->cancelled(s->payload->context)) {
+            s->cancelled = true;
+            return;
+        }
+        if(delta != s->syndrome) return;
+        s->trial = s->payload->result;
+        if(!materialize_crc_candidate(s, depth, &s->trial) ||
+           !lora_payload_describe(&s->trial))
+            return;
+        bool mac = s->payload->channel_mac &&
+                   s->payload->channel_mac(&s->trial, s->payload->context);
+        if(s->best_depth && (mac < s->best_mac ||
+                             (mac == s->best_mac && penalty >= s->best_penalty)))
+            return;
+        s->best_penalty = penalty;
+        s->best_depth = depth;
+        s->best_mac = mac;
+        memcpy(s->best, s->chosen, depth);
+        return;
+    }
+    for(unsigned i = next; i + wanted - depth <= s->count; ++i) {
+        bool repeated = false;
+        for(unsigned j = 0; j < depth; ++j)
+            if(s->candidates[s->chosen[j]].position == s->candidates[i].position) repeated = true;
+        if(repeated) continue;
+        s->chosen[depth] = i;
+        search_crc_candidates(
+            s,
+            i + 1,
+            depth + 1,
+            wanted,
+            delta ^ s->candidates[i].delta,
+            penalty + s->candidates[i].penalty);
+        if(s->cancelled) return;
+    }
+}
+
+bool lora_payload_recover_crc(LoraPayload* p) {
+    unsigned n = p->result.length;
+    /* The SF7 MeshCore path records every payload/CRC nibble metric. Longer
+     * packets wrap the metric ring, and MT header carry nibbles lack metrics. */
+    if(!p->has_crc || p->result.meshtastic || p->result.sf != 7 || n < 2 ||
+       p->need != 2 * n + 4 || p->need > LORA_PAYLOAD_METRICS ||
+       p->nibble_count < p->need || !p->result.payload_complete ||
+       p->result.computed_crc == p->result.received_crc)
+        return false;
+    CrcSearch s = {.payload = p,
+                   .syndrome = p->result.computed_crc ^ p->result.received_crc,
+                   .best_penalty = UINT16_MAX};
+    uint8_t error[255] = {0};
+    for(unsigned pos = 0; pos < p->need; ++pos) {
+        unsigned baseline = p->nibbles[pos], used = 0;
+        for(unsigned pick = 0; pick < 2; ++pick) {
+            int alternative = -1;
+            for(unsigned v = 0; v < 16; ++v) {
+                if(v == baseline || (used & (1u << v))) continue;
+                if(alternative < 0 || p->metrics[pos][v] > p->metrics[pos][alternative])
+                    alternative = v;
+            }
+            if(alternative < 0 || p->metrics[pos][alternative] <= -127) break;
+            used |= 1u << alternative;
+            int cost = p->metrics[pos][baseline] - p->metrics[pos][alternative];
+            if(cost < 0) continue;
+            CrcCandidate candidate = {.position = pos,
+                                      .value = alternative,
+                                      .penalty = cost > 255 ? 255 : cost};
+            unsigned difference = baseline ^ alternative;
+            if(pos < 2 * n) {
+                error[pos / 2] = difference << ((pos & 1) * 4);
+                candidate.delta = crc16(error, n - 2) ^ error[n - 1] ^ (error[n - 2] << 8);
+                error[pos / 2] = 0;
+            } else {
+                candidate.delta = difference << (4 * (pos - 2 * n));
+            }
+            unsigned at = 0;
+            while(at < s.count && s.candidates[at].penalty <= candidate.penalty) ++at;
+            if(at >= CRC_LIST_CANDIDATES) continue;
+            if(s.count < CRC_LIST_CANDIDATES) ++s.count;
+            memmove(&s.candidates[at + 1], &s.candidates[at],
+                    (s.count - at - 1) * sizeof(candidate));
+            s.candidates[at] = candidate;
+        }
+    }
+    for(unsigned depth = 1; depth <= CRC_LIST_DEPTH && depth <= s.count; ++depth)
+        search_crc_candidates(&s, 0, 0, depth, 0, 0);
+    if(!s.best_depth || s.cancelled) return false;
+    unsigned corrections = s.best_depth;
+    memcpy(s.chosen, s.best, corrections);
+    s.trial = p->result;
+    if(!materialize_crc_candidate(&s, corrections, &s.trial)) return false;
+    for(unsigned j = 0; j < corrections; ++j) {
+        const CrcCandidate* c = &s.candidates[s.best[j]];
+        p->nibbles[c->position] = c->value;
+    }
+    memcpy(p->result.data, s.trial.data, n);
+    p->result.received_crc = s.trial.received_crc;
+    p->result.computed_crc = s.trial.computed_crc;
+    /* This is a plausible repair, never an untouched CRC-valid packet. */
+    p->result.crc_repaired = true;
+    p->result.crc_corrections = corrections;
+    p->result.public_mac_ok = s.best_mac;
+    return true;
+}
+
+/* Only a preference among close decode phases. Unknown or damaged headers
+ * remain eligible for the ordinary CRC and soft-metric paths. */
+static uint8_t meshcore_prefix_score(const LoraPayload* p) {
+    if(p->result.meshtastic || p->nibble_count < 4) return 0;
+    uint8_t bytes[6];
+    unsigned count = p->nibble_count / 2;
+    if(count > sizeof(bytes)) count = sizeof(bytes);
+    unsigned whitening = 255;
+    for(unsigned i = 0; i < count; ++i) {
+        bytes[i] = (p->nibbles[2 * i] | (p->nibbles[2 * i + 1] << 4)) ^ whitening;
+        unsigned fb =
+            ((whitening >> 7) ^ (whitening >> 5) ^ (whitening >> 4) ^ (whitening >> 3)) & 1;
+        whitening = ((whitening << 1) | fb) & 255;
+    }
+    if(bytes[0] >> 6) return 0;
+    uint8_t score = 2;
+    unsigned type = (bytes[0] >> 2) & 15;
+    if(type <= 11 || type == 15) ++score;
+    if(type == 4 && p->result.length >= 103) ++score;
+    if(type == 5 && p->result.length >= 21) ++score;
+    unsigned path_at = (bytes[0] & 3) == 0 || (bytes[0] & 3) == 3 ? 5 : 1;
+    if(path_at < count) {
+        unsigned path = bytes[path_at];
+        unsigned path_bytes = (path & 63) * ((path >> 6) + 1);
+        if(path_bytes > p->result.length - path_at - 1) return 0;
+        ++score;
+    }
+    return score;
+}
+
 static bool describe_payload(LoraPayloadResult* r) {
     r->packet_type = -1;
     r->name[0] = 0;
@@ -439,6 +628,8 @@ static void decode_block(LoraPayload* p) {
     } else {
         for(unsigned j = 0; j < sf && p->nibble_count < p->need; ++j)
             p->nibbles[p->nibble_count++] = nibs[j];
+        if(p->result.sf == 7 && p->nibble_count >= 4 && p->nibble_count <= 14)
+            p->result.format_score = meshcore_prefix_score(p);
     }
     p->block_count = 0;
     if(p->nibble_count >= p->need) {
@@ -458,6 +649,7 @@ static void decode_block(LoraPayload* p) {
         p->result.payload_complete = true;
         p->result.received_crc = expected;
         p->result.computed_crc = actual;
+        if(p->has_crc && actual != expected) lora_payload_recover_crc(p);
         finish(p, p->has_crc && actual == expected ? LoraPayloadCrcOk : LoraPayloadDamaged);
     }
 }
@@ -594,6 +786,7 @@ void lora_payload_feed(LoraPayload* p, bool high, uint32_t duration) {
 bool lora_payload_better(const LoraPayloadResult* candidate, const LoraPayloadResult* previous) {
     if(candidate->status != previous->status) return candidate->status > previous->status;
     if(candidate->public_mac_ok != previous->public_mac_ok) return candidate->public_mac_ok;
+    if(candidate->crc_repaired != previous->crc_repaired) return candidate->crc_repaired;
     if(candidate->payload_complete != previous->payload_complete)
         return candidate->payload_complete;
     if(!candidate->payload_complete && candidate->decoded_bytes != previous->decoded_bytes)
@@ -601,5 +794,10 @@ bool lora_payload_better(const LoraPayloadResult* candidate, const LoraPayloadRe
     if((candidate->packet_type >= 0) != (previous->packet_type >= 0))
         return candidate->packet_type >= 0;
     if((candidate->name[0] != 0) != (previous->name[0] != 0)) return candidate->name[0] != 0;
+    float scale = fmaxf(1.0f, fmaxf(fabsf(candidate->quality), fabsf(previous->quality)));
+    if(candidate->status == LoraPayloadDamaged &&
+       fabsf(candidate->quality - previous->quality) <= 0.05f * scale &&
+       candidate->format_score != previous->format_score)
+        return candidate->format_score > previous->format_score;
     return candidate->quality > previous->quality;
 }

@@ -24,16 +24,19 @@ size_t lora_report_format(
         out,
         capacity,
         "%s\n%s\nNode: %s\nSignal: %s\nFrequency: %lu.%04lu MHz\n"
-        "Details: %s\nStatus: %s\nLength: %u bytes | Combined copies: %u\n\n",
+        "Channel: %s\nDetails: %s\nStatus: %s\nLength: %u bytes | Combined copies: %u\n\n",
         detected_at,
         traffic_type,
         name[0] ? name : "Not recovered",
         signal,
         (unsigned long)(frequency / 1000000),
         (unsigned long)((frequency % 1000000) / 100),
+        r->channel_name[0] ? r->channel_name : "None",
         r->detail[0] ? r->detail : "None",
         r->status == LoraPayloadCrcOk ?
             "CRC OK; signature NOT checked" :
+        r->crc_repaired ?
+            "CRC repaired by soft search; tentative, signature NOT checked" :
         r->status == LoraPayloadDamaged ?
             (!r->payload_complete ? "Incomplete payload; type unknown" :
              r->crc_present       ? "UNVERIFIED (CRC failed); name/type tentative" :

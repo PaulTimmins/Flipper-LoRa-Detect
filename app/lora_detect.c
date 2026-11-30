@@ -4,6 +4,7 @@
 #include <gui/gui.h>
 #include "chat_keyboard.h"
 #include "capture_codec.h"
+#include "channel_catalog.h"
 #include <gui/view_dispatcher.h>
 #include <input/input.h>
 #include <notification/notification_messages.h>
@@ -30,6 +31,7 @@ typedef struct {
     uint32_t frequency, count, tick, generation;
     int rssi;
     uint8_t payload_state, payload_length, copies;
+    uint8_t crc_corrections;
     int8_t packet_type;
     uint8_t query_reply;
     char name[33], detail[48];
@@ -62,6 +64,7 @@ typedef struct {
     ViewPort* viewport;
     NotificationApp* notifications;
     Storage* storage;
+    File* catalog_file;
     const SubGhzDevice* radio;
     LoraDetector detector;
     LoraPayload* payload;
@@ -100,6 +103,8 @@ typedef struct {
     volatile bool overrun;
     volatile uint32_t dropped, pulses;
 } App;
+
+static bool catalog_read_at(void* context, uint32_t offset, void* out, size_t length);
 
 typedef struct {
     uint8_t logging, sound, decode_mode, mt_crypto, backlight, scanning, mc_crypto;
@@ -358,6 +363,7 @@ static bool log_packet_hex(App* a, const LoraPayloadResult* r, int rssi, uint32_
             signal,
             (unsigned long long)r->detection_time,
             r->status == LoraPayloadCrcOk        ? "crc_ok" :
+            r->crc_repaired                      ? "crc_repaired_tentative" :
             r->status == LoraPayloadHeaderFailed ? "header_failed" :
             !r->payload_complete                 ? "incomplete" :
             r->crc_present                       ? "crc_failed" :
@@ -487,6 +493,7 @@ static void log_payload(App* a, const LoraPayloadResult* r, int rssi, uint32_t t
             signal,
             r->length,
             r->status == LoraPayloadCrcOk   ? "crc_ok_signature_unchecked" :
+            r->crc_repaired                 ? "crc_repaired_tentative" :
             r->status == LoraPayloadDamaged ? "unverified" :
                                               "header_failed",
             traffic_type(r->packet_type),
@@ -516,9 +523,16 @@ static void payload_decoded(const LoraPayloadResult* raw, void* context) {
     LoraPayloadResult parsed = *raw;
     if(parsed.meshtastic && parsed.payload_complete)
         lora_mt_describe(&parsed, a->capture.mt_crypto);
-    else if(!parsed.meshtastic &&
-            !lora_mc_public_describe(&parsed, a->capture.mc_crypto))
-        lora_mc_channel_describe(&parsed, &a->capture.channel);
+    else if(!parsed.meshtastic) {
+        if(lora_mc_public_describe(&parsed, a->capture.mc_crypto))
+            snprintf(parsed.channel_name, sizeof(parsed.channel_name), "Public");
+        else if(lora_mc_channel_describe(&parsed, &a->capture.channel))
+            snprintf(parsed.channel_name, sizeof(parsed.channel_name), "%s", a->capture.channel.name);
+        else if(a->catalog_file)
+            lora_catalog_describe(&parsed, catalog_read_at, a->catalog_file);
+        if(parsed.channel_name[0])
+            snprintf(parsed.detail, sizeof(parsed.detail), "%.20s: %.25s", parsed.channel_name, parsed.text);
+    }
     const LoraPayloadResult* result = &parsed;
     unsigned best = 0;
     for(; best < a->capture.best_count; ++best)
@@ -547,6 +561,7 @@ static void payload_decoded(const LoraPayloadResult* raw, void* context) {
                                result->status == LoraPayloadDamaged ? 3 :
                                                                       2;
             h->payload_length = result->length;
+            h->crc_corrections = result->crc_corrections;
             h->packet_type = result->packet_type;
             h->copies = result->combined_copies;
             memcpy(h->name, result->name, sizeof(h->name));
@@ -689,8 +704,29 @@ static bool decode_cancelled(void* context) {
     return stop;
 }
 
+static bool decode_channel_mac(LoraPayloadResult* r, void* context) {
+    App* a = context;
+    if(a->capture.mc_crypto && lora_mc_public_describe(r, true)) return true;
+    /* Keep SD I/O out of the recursive CRC search on the 4 KB worker stack.
+     * Catalogue MAC checks run in payload_decoded after search returns. */
+    return lora_mc_channel_describe(r, &a->capture.channel);
+}
+
+static bool catalog_read_at(void* context, uint32_t offset, void* out, size_t length) {
+    File* file = context;
+    return storage_file_seek(file, offset, true) && storage_file_read(file, out, length) == length;
+}
+
 static int32_t decode_worker(void* context) {
     App* a = context;
+    File* catalog_file = storage_file_alloc(a->storage);
+    if(storage_file_open(
+           catalog_file, EXT_PATH("apps_data/lora_detect/channels.bin"), FSAM_READ, FSOM_OPEN_EXISTING))
+        a->catalog_file = catalog_file;
+    else {
+        storage_file_free(catalog_file);
+        catalog_file = NULL;
+    }
     for(;;) {
         furi_mutex_acquire(a->mutex, FuriWaitForever);
         bool stop = a->model.stop;
@@ -704,6 +740,7 @@ static int32_t decode_worker(void* context) {
         unsigned passes = a->capture.decode_mode == 2 ? COUNT_OF(phases) : 1;
         for(unsigned phase = 0; phase < passes; ++phase) {
             lora_payload_init(a->payload, payload_decoded, a);
+            a->payload->channel_mac = decode_channel_mac;
             a->payload->phase_bias = phases[phase] * 1000000.0f / a->capture.bandwidth;
             a->payload->cancelled = decode_cancelled;
             a->payload->time_us = a->capture.base_us;
@@ -757,6 +794,11 @@ static int32_t decode_worker(void* context) {
         bool wake_display = !stop && !a->model.stop && a->model.backlight;
         furi_mutex_release(a->mutex);
         if(wake_display) notification_message(a->notifications, &sequence_display_backlight_on);
+    }
+    a->catalog_file = NULL;
+    if(catalog_file) {
+        storage_file_close(catalog_file);
+        storage_file_free(catalog_file);
     }
     return 0;
 }
@@ -1258,6 +1300,14 @@ static void draw(Canvas* canvas, void* context) {
             canvas_draw_str(canvas, 0, 41, text);
             if(h->payload_state == 4)
                 snprintf(text, sizeof(text), "%ddBm %uB CRC OK", h->rssi, h->payload_length);
+            else if(h->crc_corrections)
+                snprintf(
+                    text,
+                    sizeof(text),
+                    "%ddBm %uB repair? %u",
+                    h->rssi,
+                    h->payload_length,
+                    h->crc_corrections);
             else
                 snprintf(text, sizeof(text), "%ddBm %uB tentative", h->rssi, h->payload_length);
             if(h->packet_type == 16 || h->packet_type == 17 || h->packet_type == 33) {

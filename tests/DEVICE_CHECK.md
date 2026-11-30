@@ -13,7 +13,7 @@ directory, along with `app/crypto/` as a subdirectory. Use this manifest:
 ```python
 App(appid="lora_check", name="LoRa Check", apptype=FlipperAppType.EXTERNAL,
     entry_point="lora_check_app", requires=["gui"], stack_size=4096,
-    sources=["check.c", "payload.c", "detector.c", "report.c", "protocol.c",
+    sources=["check.c", "payload.c", "detector.c", "report.c", "protocol.c", "channel_catalog.c",
              "mc_public.c", "transmit_packet.c", "transmit_wave.c", "chat_keyboard.c", "identity.c", "identity_name.c",
              "crypto/tweetnacl.c"])
 ```
@@ -96,3 +96,36 @@ completion and RX recovery, not independent over-the-air receipt of that query.
 The current 16 KB capture plus temporary 2 KB TX extension passes the full host
 suite, including maximum-length waveform recovery and independent Ed25519/X25519
 checks. SD-card migration to another physical device was not hardware-tested.
+
+CRC candidate recovery (local build, 2026-11-30): the host unit test repairs
+synthetic one-, two-, and four-nibble errors, including an error in the received
+CRC; it rejects already-valid packets, no-CRC and MT packets, five-error cases,
+and packets beyond the stored metric window. The full host suite passes, and
+official 1.4.3/API87.1 and 1.5.1/API88.2 SDK builds complete. Replaying three
+saved RAW files produced no new repaired packets, so no field recovery-rate gain
+is claimed. No on-device memory or timing check was possible without a connected
+Flipper; check decoder availability and responsiveness before releasing this
+change broadly.
+
+Live 1.5.1 smoke check (2026-11-30): the first local build launched and logged
+MeshCore detections, but `top` showed no LoRaDecode thread. The largest free heap
+block was 26,416 bytes, smaller than the decoder workspace, so capture decoding
+could not start despite 41 KB total free. The pulse-history ring was reduced
+from 256 to 160 entries, retaining more than the 32-symbol preamble needs.
+Host tests, including edge-refinement waveforms, pass; on-device confirmation
+followed on the replacement build. `top` then showed LoRaDecode running with
+about 11 KB free heap and a 1,284-byte minimum unused decoder stack. Live
+traffic produced a CRC-valid 34-byte packet and a 40-byte one-nibble repair
+labeled `crc_repaired_tentative`; the latter was an encrypted request with no
+independent channel MAC. The app and USB CLI remained responsive. A live Public
+message did not arrive during this short check, so MAC-assisted repair ranking
+still has only host coverage.
+
+SD catalogue smoke check (2026-11-30): uploaded `channels.bin` (81,375 bytes)
+and the catalogue-enabled app on official 1.5.1. LoRaDecode stayed present with
+about 9 KB free heap. Eight received MeshCore group packets carried channel
+hash `0x8D`; the indexed bucket contained 19 suggestions, none passed the
+channel MAC. The app correctly left their channel names unknown and continued
+logging CRC-valid packets. Decoder stack minimum unused space was 1,172 bytes.
+The successful catalogue MAC fixture was host-tested; no catalogue channel
+match was heard during this device check.
