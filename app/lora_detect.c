@@ -739,7 +739,10 @@ static bool node_read_at(void* context, uint32_t offset, void* out, size_t lengt
 
 static bool node_write_at(void* context, uint32_t offset, const void* data, size_t length) {
     File* file = context;
-    return storage_file_seek(file, offset, true) && storage_file_write(file, data, length) == length;
+    /* The SD API rejects an absolute seek on a newly created empty file.
+     * Sequential header and record appends already sit at EOF. */
+    return (offset == storage_file_tell(file) || storage_file_seek(file, offset, true)) &&
+           storage_file_write(file, data, length) == length;
 }
 
 static uint32_t node_size(void* context) {
