@@ -21,10 +21,13 @@ dist/
 
 /tests/test_capture
 /tests/test_channel_catalog
+/tests/test_node_cache
+/tests/test_node_index
 
 # Device identity backups contain private keys; never publish them.
 identity.bin
 node.bin
+nodes.idx
 name.bin
 hashtag.bin
 sequence.bin

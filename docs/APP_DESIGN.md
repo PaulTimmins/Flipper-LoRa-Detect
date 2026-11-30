@@ -517,3 +517,25 @@ The pulse-history ring was reduced from 256 to 160 entries after official
 firmware 1.5.1 showed a 26,416-byte largest free block, too small for the old
 decoder workspace. Live reception with the catalogue loaded retained roughly
 9 KB free heap and at least 1.17 KB unused decoder stack.
+
+### Persistent MeshCore advert index (v0.10.2)
+
+Only complete CRC-checked adverts with a structurally valid printable name are
+learned. Advert signatures are not verified, so cache-derived names are shown
+as tentative hints. The 12-entry RAM cache allows operation without the SD
+file. `/ext/apps_data/lora_detect/nodes.idx` is created automatically and holds
+up to 512 distinct public keys. Its `MCNODE01` header has 256 little-endian
+bucket heads, indexed by the first public-key byte. Fixed 69-byte records hold
+the previous offset, 32-byte key, name length, and 32 name bytes. A lookup
+follows at most 16 records in one bucket; repeated adverts update a name in
+place. A new record is written before the bucket head points to it. The index
+is accessed only on the decode worker, after CRC search, and synced after a
+successful update. An invalid file falls back to RAM-only hints. A full bucket
+retains its existing indexed hints and stops accepting new keys.
+
+MeshCore v1 payload source/destination hashes are one byte even when path hop
+hashes use two or three bytes. One-byte collisions yield no name. Anonymous
+requests expose the full sender public key, allowing an exact cache lookup.
+For a two- or three-byte path, the first hop prefix can produce a tentative
+repeater name in the phone log's Route field. No cached node identity reveals
+the encrypted request subtype, and none is inferred.

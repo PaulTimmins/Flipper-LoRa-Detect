@@ -27,7 +27,7 @@ typedef struct {
     float quality;
     int8_t packet_type;
     uint8_t hops, node_type, combined_copies;
-    char name[33], channel_name[33], detail[48], text[240];
+    char name[33], channel_name[33], route_hint[33], detail[48], text[240];
     bool public_mac_ok;
     uint32_t request_id;
     bool meshtastic;

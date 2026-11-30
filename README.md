@@ -211,6 +211,17 @@ Public chat uses its standard public key and checks the two-byte channel MAC bef
 visible. Unencrypted MeshCore discovery exposes the query tag and a replying node's
 public-key prefix, not its name unless an advert provides one.
 
+The decoder keeps a 12-entry hot cache of CRC-checked, named MeshCore adverts
+and an indexed SD file at `/ext/apps_data/lora_detect/nodes.idx` for up to 512
+nodes. It creates the file automatically and reads only the relevant first-byte
+bucket. Encrypted and anonymous requests can show tentative sender and
+destination names; an anonymous request's visible sender public key permits an
+exact lookup. Payload source and destination hashes are one byte, so collisions
+stay unnamed. Two-byte route hop prefixes can identify likely repeaters and
+appear in the phone log's Route field. Advert signatures are not verified, and
+the encrypted request subtype remains hidden without the recipient's private
+key. The SD index persists across app restarts.
+
 Build with `ufbt` using the SDK matching your Flipper firmware (official 1.4.3 or 1.5.1). Host checks require a C compiler
 and Python with `numpy`, `scipy`, and `cryptography`:
 

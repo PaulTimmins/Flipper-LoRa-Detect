@@ -2,7 +2,7 @@ CC ?= cc
 CFLAGS ?= -O2 -std=c11 -Wall -Wextra -Werror -pedantic
 LDLIBS = -lm
 
-all: host_detect test_detector host_payload test_payload test_report test_protocol test_capture test_channel_catalog
+all: host_detect test_detector host_payload test_payload test_report test_protocol test_capture test_channel_catalog test_node_cache test_node_index
 host_detect: host_detect.c ../app/detector.c ../app/detector.h
 	$(CC) $(CFLAGS) host_detect.c ../app/detector.c $(LDLIBS) -o $@
 test_detector: test_detector.c ../app/detector.c ../app/detector.h
@@ -19,9 +19,15 @@ test_capture: test_capture.c ../app/capture_codec.h
 	$(CC) $(CFLAGS) test_capture.c -o $@
 test_channel_catalog: test_channel_catalog.c ../app/channel_catalog.c ../app/channel_catalog.h ../catalog/channels.bin ../app/protocol.c ../app/mc_public.c ../app/payload.c
 	$(CC) $(CFLAGS) test_channel_catalog.c ../app/channel_catalog.c ../app/protocol.c ../app/mc_public.c ../app/payload.c ../app/identity_name.c $(LDLIBS) -o $@
+test_node_cache: test_node_cache.c ../app/node_cache.c ../app/node_cache.h ../app/payload.h
+	$(CC) $(CFLAGS) test_node_cache.c ../app/node_cache.c -o $@
+test_node_index: test_node_index.c ../app/node_index.c ../app/node_index.h
+	$(CC) $(CFLAGS) test_node_index.c ../app/node_index.c -o $@
 check: all
 	./test_capture
 	./test_channel_catalog
+	./test_node_cache
+	./test_node_index
 	./test_detector
 	./test_payload
 	./test_report
@@ -31,5 +37,5 @@ check: all
 	python3 check_transmit.py
 	python3 check_identity.py
 clean:
-	rm -f host_detect test_detector host_payload test_payload test_report test_protocol test_capture test_channel_catalog
+	rm -f host_detect test_detector host_payload test_payload test_report test_protocol test_capture test_channel_catalog test_node_cache test_node_index
 .PHONY: all check clean

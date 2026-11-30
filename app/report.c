@@ -24,7 +24,7 @@ size_t lora_report_format(
         out,
         capacity,
         "%s\n%s\nNode: %s\nSignal: %s\nFrequency: %lu.%04lu MHz\n"
-        "Channel: %s\nDetails: %s\nStatus: %s\nLength: %u bytes | Combined copies: %u\n\n",
+        "Channel: %s\nRoute: %s\nDetails: %s\nStatus: %s\nLength: %u bytes | Combined copies: %u\n\n",
         detected_at,
         traffic_type,
         name[0] ? name : "Not recovered",
@@ -32,6 +32,7 @@ size_t lora_report_format(
         (unsigned long)(frequency / 1000000),
         (unsigned long)((frequency % 1000000) / 100),
         r->channel_name[0] ? r->channel_name : "None",
+        r->route_hint[0] ? r->route_hint : "Not resolved",
         r->detail[0] ? r->detail : "None",
         r->status == LoraPayloadCrcOk ?
             "CRC OK; signature NOT checked" :

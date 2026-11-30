@@ -5,6 +5,8 @@
 #include "chat_keyboard.h"
 #include "capture_codec.h"
 #include "channel_catalog.h"
+#include "node_cache.h"
+#include "node_index.h"
 #include <gui/view_dispatcher.h>
 #include <input/input.h>
 #include <notification/notification_messages.h>
@@ -65,6 +67,7 @@ typedef struct {
     NotificationApp* notifications;
     Storage* storage;
     File* catalog_file;
+    File* node_file;
     const SubGhzDevice* radio;
     LoraDetector detector;
     LoraPayload* payload;
@@ -76,6 +79,7 @@ typedef struct {
     char draft[LORA_MT_MESSAGE_MAX + 1];
     LoraIdentity identity;
     LoraMcChannel channel;
+    LoraNodeCache node_cache;
     uint32_t next_tx, tx_cooldown;
     int32_t utc_offset;
     uint32_t generation;
@@ -105,6 +109,10 @@ typedef struct {
 } App;
 
 static bool catalog_read_at(void* context, uint32_t offset, void* out, size_t length);
+static bool node_read_at(void* context, uint32_t offset, void* out, size_t length);
+static bool node_write_at(void* context, uint32_t offset, const void* data, size_t length);
+static uint32_t node_size(void* context);
+static bool node_lookup(void* context, const uint8_t* prefix, unsigned length, char name[33]);
 
 typedef struct {
     uint8_t logging, sound, decode_mode, mt_crypto, backlight, scanning, mc_crypto;
@@ -532,6 +540,14 @@ static void payload_decoded(const LoraPayloadResult* raw, void* context) {
             lora_catalog_describe(&parsed, catalog_read_at, a->catalog_file);
         if(parsed.channel_name[0])
             snprintf(parsed.detail, sizeof(parsed.detail), "%.20s: %.25s", parsed.channel_name, parsed.text);
+        const LoraNodeCacheEntry* node = lora_node_cache_observe(&a->node_cache, &parsed);
+        if(node && a->node_file) {
+            LoraNodeIndexIo io = {a->node_file, node_read_at, node_write_at, node_size};
+            if(lora_node_index_put(&io, node->key, node->name) == LoraNodeIndexUpdated)
+                storage_file_sync(a->node_file);
+        }
+        lora_node_cache_enrich(
+            &a->node_cache, &parsed, a->node_file ? node_lookup : NULL, a->node_file);
     }
     const LoraPayloadResult* result = &parsed;
     unsigned best = 0;
@@ -717,6 +733,24 @@ static bool catalog_read_at(void* context, uint32_t offset, void* out, size_t le
     return storage_file_seek(file, offset, true) && storage_file_read(file, out, length) == length;
 }
 
+static bool node_read_at(void* context, uint32_t offset, void* out, size_t length) {
+    return catalog_read_at(context, offset, out, length);
+}
+
+static bool node_write_at(void* context, uint32_t offset, const void* data, size_t length) {
+    File* file = context;
+    return storage_file_seek(file, offset, true) && storage_file_write(file, data, length) == length;
+}
+
+static uint32_t node_size(void* context) {
+    return storage_file_size(context);
+}
+
+static bool node_lookup(void* context, const uint8_t* prefix, unsigned length, char name[33]) {
+    LoraNodeIndexIo io = {context, node_read_at, node_write_at, node_size};
+    return lora_node_index_lookup(&io, prefix, length, name);
+}
+
 static int32_t decode_worker(void* context) {
     App* a = context;
     File* catalog_file = storage_file_alloc(a->storage);
@@ -726,6 +760,19 @@ static int32_t decode_worker(void* context) {
     else {
         storage_file_free(catalog_file);
         catalog_file = NULL;
+    }
+    File* node_file = storage_file_alloc(a->storage);
+    bool node_open = storage_file_open(
+           node_file, EXT_PATH("apps_data/lora_detect/nodes.idx"), FSAM_READ_WRITE,
+           FSOM_OPEN_ALWAYS);
+    if(node_open) {
+        LoraNodeIndexIo io = {node_file, node_read_at, node_write_at, node_size};
+        if(lora_node_index_init(&io)) a->node_file = node_file;
+    }
+    if(!a->node_file) {
+        if(node_open) storage_file_close(node_file);
+        storage_file_free(node_file);
+        node_file = NULL;
     }
     for(;;) {
         furi_mutex_acquire(a->mutex, FuriWaitForever);
@@ -799,6 +846,11 @@ static int32_t decode_worker(void* context) {
     if(catalog_file) {
         storage_file_close(catalog_file);
         storage_file_free(catalog_file);
+    }
+    a->node_file = NULL;
+    if(node_file) {
+        storage_file_close(node_file);
+        storage_file_free(node_file);
     }
     return 0;
 }
