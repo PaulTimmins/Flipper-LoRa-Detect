@@ -445,7 +445,8 @@ static bool
             if(ok && result->packet_type == 17) {
                 char channel_line[48];
                 int length = snprintf(
-                    channel_line, sizeof(channel_line), "Channel: %s\n", a->capture.channel.name);
+                    channel_line, sizeof(channel_line), "Channel: %s\n",
+                    result->channel_name[0] ? result->channel_name : "Unknown");
                 ok = length > 0 && length < (int)sizeof(channel_line) &&
                      storage_file_write(file, channel_line, length) == (size_t)length;
             }
