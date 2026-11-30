@@ -21,7 +21,7 @@ static void put32(uint8_t* out, uint32_t value) {
     for(unsigned i = 0; i < 4; ++i) out[i] = value >> (8 * i);
 }
 
-static bool find_pikachu(const LoraMcChannel* channel, void* context) {
+static bool find_channel(const LoraMcChannel* channel, void* context) {
     LoraMcChannel* expected = context;
     return !strcmp(channel->name, expected->name) &&
            !memcmp(channel->key, expected->key, sizeof(channel->key));
@@ -38,11 +38,17 @@ int main(void) {
     assert(data && fread(data, 1, (size_t)length, file) == (size_t)length);
     fclose(file);
     MemoryFile f = {.data = data, .length = (size_t)length};
-    LoraMcChannel pikachu = {0};
-    assert(lora_mc_channel_init(&pikachu, "#pikachu-messages"));
-    assert(lora_catalog_foreach(pikachu.hash, read_at, &f, find_pikachu, &pikachu));
+    static const char* screenshot_names[] = {
+        "#tgmeshtest", "#wardriving", "#test", "#longfast", "#bot",
+        "#weather", "#chicago", "#eastsidemesh", "#michmesh",
+        "#pikachu-monitor", "#public", "#pikachu-messages"};
+    LoraMcChannel channel = {0};
+    for(unsigned i = 0; i < sizeof(screenshot_names) / sizeof(screenshot_names[0]); ++i) {
+        assert(lora_mc_channel_init(&channel, screenshot_names[i]));
+        assert(lora_catalog_foreach(channel.hash, read_at, &f, find_channel, &channel));
+    }
     data[0] ^= 1;
-    assert(!lora_catalog_foreach(pikachu.hash, read_at, &f, find_pikachu, &pikachu));
+    assert(!lora_catalog_foreach(channel.hash, read_at, &f, find_channel, &channel));
     free(data);
 
     static const uint8_t public_key[16] = {

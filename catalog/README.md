@@ -9,8 +9,11 @@ Source: [`meshcore-channels/channels-unique.json`](https://github.com/marcelverd
 commit `a6b8f2f38fa6459d3a1160d519d00d8c51caad7d`, generated 2026-11-28.
 The upstream JSON SHA-256 is
 `9947bed03cb755bf57a9aa501264f5bff6b9e89236f51d819aa78e817526c98a`.
-The catalogue is CC0-1.0. The generator adds `#pikachu-messages` and omits
-`public`, which has its own app setting.
+The catalogue is CC0-1.0. The generator adds `#pikachu-messages`,
+`#tgmeshtest`, `#eastsidemesh`, `#michmesh`, and `#pikachu-monitor`, which
+were absent from the snapshot but appear in the user's local channel list.
+It omits `public`, which has its own app setting. The other screenshot channels
+are already present in the source catalogue, including the distinct `#public`.
 
 Regenerate from that exact snapshot with:
 

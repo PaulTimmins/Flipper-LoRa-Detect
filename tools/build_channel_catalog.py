@@ -7,7 +7,13 @@ import struct
 from pathlib import Path
 
 MAGIC = b"MCCAT001"
-EXTRA = "#pikachu-messages"
+EXTRA = (
+    "#pikachu-messages",
+    "#tgmeshtest",
+    "#eastsidemesh",
+    "#michmesh",
+    "#pikachu-monitor",
+)
 
 
 def build(source: Path) -> bytes:
@@ -16,7 +22,7 @@ def build(source: Path) -> bytes:
         raise ValueError("expected CC0 catalogue")
     buckets: list[list[tuple[str, bytes]]] = [[] for _ in range(256)]
     seen = set()
-    for row in [*data["channels"], {"channel": EXTRA}]:
+    for row in [*data["channels"], *({"channel": name} for name in EXTRA)]:
         name = row["channel"]
         # The app's Public switch owns this built-in key independently.
         if name.lower() == "public":
