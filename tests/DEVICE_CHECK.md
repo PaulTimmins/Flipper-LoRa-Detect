@@ -158,3 +158,10 @@ existing handle without waiting in the GUI thread. On official firmware 1.5.1,
 the list and Up/Down/Back controls worked. The user selected PaulTest, sent a
 private message, and confirmed that PaulTest received it. The host test also
 decrypted the generated packet independently and generated its bounded waveform.
+
+Receipt-display build (2026-11-30): the recent outbound ACK hash is matched
+against CRC-valid plain ACKs and MAC-authenticated encrypted Path returns.
+Hashes of ACKs transmitted by the Flipper are kept briefly so repeater echoes
+are removed from traffic history. The user confirmed inbound private text
+remained visible after those echoes. Sending `Test` to PaulTest displayed
+`MC DM delivered`, `PaulTest`, `Delivered: Test` on the Flipper.

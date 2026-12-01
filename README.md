@@ -307,8 +307,13 @@ Up/Down scrolls through names, with a short public-key prefix shown to distingui
 duplicate names. OK selects a key and opens the text keyboard; Done previews the
 recipient and text, then OK sends once. A recipient without a stored route is
 reached using a MeshCore flood packet whose encrypted payload names only that
-public key. The app does not yet interpret the encrypted return path or confirm
-delivery of outbound private messages. The saved names come from received
+public key. When a CRC-valid receipt matches a recently sent message, the
+traffic screen shows **MC DM delivered**, the contact name, and the sent text.
+MeshCore may carry that receipt inside an encrypted Path return; the app checks
+its private-message MAC before using it. Copies of the Flipper's own ACK for an
+inbound message are removed from the traffic view so the received text remains
+visible. It still does not save a learned return path or automatically retry
+outbound messages. The saved names come from received
 adverts whose signatures are not verified on the Flipper; check the key before
 sending sensitive text.
 Choose **MC write message** or **MT write message** to open the Flipper keyboard.

@@ -45,8 +45,9 @@ The MC flood advert is signed without a GPS field. Addressed MC private packets
 can be decrypted when a full sender key is in `nodes.idx`. Authenticated private
 text gets an automatic flood ACK; an encrypted return path is not yet sent.
 The **MC contacts / DM** transmitter browses the same SD index and sends an
-encrypted, one-shot flood message to a selected public key. Outbound delivery
-ACKs are not interpreted yet. Advert names and keys are not signature-verified
+encrypted, one-shot flood message to a selected public key. Matching receipts
+from plain ACKs or authenticated Path returns show the sent text and contact;
+echoes of the Flipper's own ACKs stay out of the traffic view. Advert names and keys are not signature-verified
 on the Flipper.
 `identity.bin`
 contains private keys: keep backups private and never include it in a release.

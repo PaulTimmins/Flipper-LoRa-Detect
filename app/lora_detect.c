@@ -45,6 +45,7 @@ typedef struct {
     unsigned count, scroll, requested, active;
     bool survey, logging, log_error, radio_error, stop, details, decode_available;
     uint32_t drops, rate, headroom, decode_started, decode_skipped;
+    uint32_t hold_private_until;
     unsigned decode_progress;
     bool decoding, sound, mt_crypto, mc_crypto, backlight, settings_open, settings_error,
         settings_wait_release;
@@ -90,11 +91,21 @@ typedef struct {
     char tx_advert_name[LORA_NAME_MAX + 1];
     size_t tx_advert_length;
     bool tx_advert_ready;
+    uint8_t tx_expected_ack[4];
+    struct {
+        uint8_t hash[4];
+        uint32_t tick;
+        char contact[33], text[LORA_MT_MESSAGE_MAX + 1];
+        bool pending;
+    } sent_dm[4];
+    uint8_t sent_dm_next;
     uint8_t contact_cursor_key[32], tx_recipient[32];
     bool contact_request, contact_newest;
     char tx_private_text[LORA_MT_MESSAGE_MAX + 1];
     uint8_t ack_packets[4][8], ack_lengths[4];
     uint8_t ack_head, ack_tail, ack_count;
+    uint8_t own_ack_hashes[4][4], own_ack_next;
+    uint32_t own_ack_ticks[4];
     LoraMcChannel channel;
     LoraNodeCache node_cache;
     uint32_t next_tx, tx_cooldown;
@@ -467,6 +478,8 @@ static bool
                                     "Hashtag channel MAC matched; sender unverified\nChat: " :
                                 result->packet_type == 18 ?
                                     "Private two-byte MAC matched; sender key from advert cache\nChat: " :
+                                result->packet_type == 46 ?
+                                    "Matched sent-message receipt\nSent text: " :
                                 result->public_mac_ok ?
                                     "Public channel MAC matched; sender unverified\nChat: " :
                                     "Chat: ";
@@ -894,6 +907,92 @@ static void describe_addressed_private(App* a) {
     }
 }
 
+/* Only a four-byte hash derived from our own sent plaintext can label an ACK.
+ * Flood private replies normally carry that hash inside an authenticated PATH
+ * envelope; plain ACKs may arrive on other routes. */
+static bool describe_outbound_receipts(App* a) {
+    bool matched = false;
+    for(unsigned i = 0; i < a->capture.best_count; ++i) {
+        LoraPayloadResult* r = &a->capture.best[i];
+        uint8_t hash[4];
+        if(r->receipt_valid)
+            memcpy(hash, r->receipt_hash, 4);
+        else if(!lora_mc_plain_ack_hash(r, hash))
+            continue;
+        furi_mutex_acquire(a->mutex, FuriWaitForever);
+        for(unsigned j = 0; j < COUNT_OF(a->sent_dm); ++j) {
+            if(!a->sent_dm[j].pending || memcmp(hash, a->sent_dm[j].hash, 4) ||
+               furi_get_tick() - a->sent_dm[j].tick > furi_ms_to_ticks(300000))
+                continue;
+            r->packet_type = 46;
+            snprintf(r->name, sizeof(r->name), "%s", a->sent_dm[j].contact);
+            snprintf(r->text, sizeof(r->text), "%s", a->sent_dm[j].text);
+            snprintf(r->detail, sizeof(r->detail), "Delivered: %.36s", r->text);
+            snprintf(a->model.tx_status, sizeof(a->model.tx_status),
+                     "Delivered to %.24s", a->sent_dm[j].contact);
+            for(unsigned k = 0; k < a->model.count; ++k) {
+                Heard* heard = &a->model.heard[k];
+                if(heard->event.time_us == r->detection_time &&
+                   heard->generation == a->capture.generation &&
+                   heard->frequency == a->capture.frequency) {
+                    heard->packet_type = r->packet_type;
+                    memcpy(heard->name, r->name, sizeof(heard->name));
+                    memcpy(heard->detail, r->detail, sizeof(heard->detail));
+                }
+            }
+            matched = true;
+            break;
+        }
+        furi_mutex_release(a->mutex);
+    }
+    return matched;
+}
+
+/* Repeaters can bounce our own receipt back seconds later. Remove only packets
+ * whose ACK hash equals one we transmitted; keep the earlier private text at
+ * the top of the screen and retain unrelated ACKs. */
+static bool suppress_own_ack_echoes(App* a) {
+    bool removed = false;
+    for(unsigned i = 0; i < a->capture.best_count;) {
+        LoraPayloadResult* r = &a->capture.best[i];
+        uint8_t hash[4];
+        if(!lora_mc_plain_ack_hash(r, hash)) {
+            ++i;
+            continue;
+        }
+        furi_mutex_acquire(a->mutex, FuriWaitForever);
+        bool own = false;
+        for(unsigned j = 0; j < COUNT_OF(a->own_ack_hashes); ++j)
+            if(a->own_ack_ticks[j] &&
+               furi_get_tick() - a->own_ack_ticks[j] <= furi_ms_to_ticks(120000) &&
+               !memcmp(hash, a->own_ack_hashes[j], 4)) own = true;
+        if(own) {
+            for(unsigned j = 0; j < a->model.count; ++j) {
+                Heard* h = &a->model.heard[j];
+                if(h->event.time_us == r->detection_time &&
+                   h->generation == a->capture.generation &&
+                   h->frequency == a->capture.frequency) {
+                    memmove(h, h + 1, (a->model.count - j - 1) * sizeof(*h));
+                    --a->model.count;
+                    if(j < a->model.scroll) --a->model.scroll;
+                    if(a->model.scroll >= a->model.count)
+                        a->model.scroll = a->model.count ? a->model.count - 1 : 0;
+                    break;
+                }
+            }
+        }
+        furi_mutex_release(a->mutex);
+        if(!own) {
+            ++i;
+            continue;
+        }
+        memmove(r, r + 1, (a->capture.best_count - i - 1) * sizeof(*r));
+        --a->capture.best_count;
+        removed = true;
+    }
+    return removed;
+}
+
 static int32_t decode_worker(void* context) {
     App* a = context;
     File* catalog_file = storage_file_alloc(a->storage);
@@ -933,7 +1032,8 @@ static int32_t decode_worker(void* context) {
                     a->tx_advert_timestamp, a->tx_advert_width) :
                 lora_mc_direct_text_packet(
                     a->tx_advert_packet, &a->identity, a->tx_recipient,
-                    a->tx_private_text, a->tx_advert_timestamp, a->tx_advert_width);
+                    a->tx_private_text, a->tx_advert_timestamp, a->tx_advert_width,
+                    a->tx_expected_ack);
             furi_mutex_acquire(a->mutex, FuriWaitForever);
             a->tx_advert_length = length;
             a->tx_advert_ready = true;
@@ -972,6 +1072,9 @@ static int32_t decode_worker(void* context) {
             if(stop) break;
             lora_payload_end(a->payload);
             describe_addressed_private(a);
+            if(describe_outbound_receipts(a)) break;
+            if(suppress_own_ack_echoes(a) && a->capture.best_count == 0 &&
+               a->capture.signal_count == 1) break;
             bool need_ack = false;
             for(unsigned i = 0; i < a->capture.best_count; ++i)
                 need_ack |= a->capture.best[i].private_ack_len != 0;
@@ -1247,7 +1350,9 @@ static void transmit_once(App* a) {
     }
     sent = furi_hal_subghz_is_async_tx_complete();
     furi_hal_subghz_stop_async_tx();
-    outcome = sent ? "Sent; listening (no ACK)" : "TX stopped / timed out";
+    outcome = sent ? (action == LoraTxMcDirect ? "Sent; awaiting receipt" :
+                                                    "Sent; listening (no ACK)") :
+                     "TX stopped / timed out";
     a->tx_cooldown = furi_get_tick() + furi_ms_to_ticks(query || action == LoraTxMcAdvert ? 60000 : 5000);
 restore:
     /* Clear cached exception before RX restores its normal preset/frequency. */
@@ -1261,6 +1366,16 @@ done:
     a->model.tx_sequence = sequence;
     snprintf(a->model.tx_status, sizeof(a->model.tx_status), "%s", outcome);
     if(sent) {
+        if(action == LoraTxMcDirect) {
+            unsigned slot = a->sent_dm_next;
+            memcpy(a->sent_dm[slot].hash, a->tx_expected_ack, 4);
+            a->sent_dm[slot].tick = furi_get_tick();
+            memcpy(a->sent_dm[slot].contact, a->model.tx_contact,
+                   sizeof(a->sent_dm[slot].contact));
+            memcpy(a->sent_dm[slot].text, message, sizeof(a->sent_dm[slot].text));
+            a->sent_dm[slot].pending = true;
+            a->sent_dm_next = (slot + 1) % COUNT_OF(a->sent_dm);
+        }
         a->profile = mt ? 1 : 0;
         a->model.requested = a->profile;
         a->model.survey = false;
@@ -1362,6 +1477,13 @@ static void transmit_auto_ack(App* a) {
         }
     }
     furi_mutex_acquire(a->mutex, FuriWaitForever);
+    if(sent && length >= 6) {
+        unsigned slot = a->own_ack_next;
+        memcpy(a->own_ack_hashes[slot], packet + 2, 4);
+        a->own_ack_ticks[slot] = furi_get_tick();
+        a->own_ack_next = (slot + 1) % COUNT_OF(a->own_ack_hashes);
+        a->model.hold_private_until = furi_get_tick() + furi_ms_to_ticks(60000);
+    }
     a->model.tx_busy = false;
     a->profile = 0;
     a->model.requested = 0;
@@ -1644,7 +1766,13 @@ static void draw(Canvas* canvas, void* context) {
         snprintf(text, sizeof(text), "Lost pulses: %lu", (unsigned long)m->drops);
         canvas_draw_str(canvas, 0, 54, text);
     } else {
-        const Heard* h = &m->heard[m->scroll < m->count ? m->scroll : 0];
+        unsigned shown = m->scroll < m->count ? m->scroll : 0;
+        if(shown == 0 && m->count > 1 &&
+           (m->heard[0].payload_state == 6 || m->heard[0].payload_state == 1) &&
+           m->heard[1].packet_type == 18 &&
+           (int32_t)(m->hold_private_until - furi_get_tick()) > 0)
+            shown = 1;
+        const Heard* h = &m->heard[shown];
         if(m->details && (h->payload_state || h->event.sync == 0x12)) {
             const char* status = h->payload_state == 4 ? "CRC OK / sig unchecked" :
                                  h->payload_state == 3 ? "Partial decode?" :
@@ -1685,7 +1813,8 @@ static void draw(Canvas* canvas, void* context) {
                     h->crc_corrections);
             else
                 snprintf(text, sizeof(text), "%ddBm %uB tentative", h->rssi, h->payload_length);
-            if(h->packet_type == 16 || h->packet_type == 17 || h->packet_type == 18 || h->packet_type == 33) {
+            if(h->packet_type == 16 || h->packet_type == 17 || h->packet_type == 18 ||
+               h->packet_type == 33 || h->packet_type == 46) {
                 /* Show the preview in place of the generic confidence line. */
                 snprintf(text, sizeof(text), "%.22s", h->detail);
             }

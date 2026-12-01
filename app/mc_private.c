@@ -42,9 +42,24 @@ size_t lora_mc_ack_packet(
     return hash_length + 2;
 }
 
+bool lora_mc_plain_ack_hash(const LoraPayloadResult* r, uint8_t hash[4]) {
+    if(!r || !hash || r->meshtastic || r->status != LoraPayloadCrcOk ||
+       !r->payload_complete || r->crc_repaired || r->length < 6 ||
+       r->data[0] >> 6 || ((r->data[0] >> 2) & 15) != 3) return false;
+    unsigned route = r->data[0] & 3;
+    unsigned at = route == 0 || route == 3 ? 5 : 1;
+    if(at >= r->length) return false;
+    unsigned path = r->data[at++], width = (path >> 6) + 1;
+    unsigned bytes = (path & 63) * width;
+    if(width > 3 || bytes > r->length - at || r->length - at - bytes < 4)
+        return false;
+    memcpy(hash, r->data + at + bytes, 4);
+    return true;
+}
+
 size_t lora_mc_direct_text_packet(
     uint8_t out[128], const LoraIdentity* identity, const uint8_t recipient[32],
-    const char* text, uint32_t timestamp, uint8_t hop_width) {
+    const char* text, uint32_t timestamp, uint8_t hop_width, uint8_t expected_ack[4]) {
     if(!out || !identity || !recipient || !text || hop_width < 1 || hop_width > 3 ||
        !identity->mc_public[0] || !recipient[0]) return 0;
     size_t text_len = strlen(text);
@@ -62,6 +77,14 @@ size_t lora_mc_direct_text_packet(
     for(unsigned i = 0; i < 4; ++i) cipher[i] = (uint8_t)(timestamp >> (8 * i));
     cipher[4] = 0; /* first attempt, TXT_TYPE_PLAIN */
     memcpy(cipher + 5, text, text_len);
+    if(expected_ack) {
+        uint8_t input[5 + LORA_MT_MESSAGE_MAX + 32];
+        memcpy(input, cipher, clear_len);
+        memcpy(input + clear_len, identity->mc_public, 32);
+        lora_mc_sha256(input, clear_len + 32, digest);
+        memcpy(expected_ack, digest, 4);
+        memset(input, 0, sizeof(input));
+    }
     lora_aes128_ecb_encrypt(cipher, encrypted_len, secret);
     lora_mc_hmac_sha256(secret, cipher, encrypted_len, digest);
     out[4] = digest[0];
@@ -146,6 +169,15 @@ bool lora_mc_private_describe(
             }
         } else
             snprintf(r->detail, sizeof(r->detail), "Private text type %u", text_type);
+    } else if(type == 8 && cipher_len >= 6) {
+        unsigned path = plain[0], width = (path >> 6) + 1;
+        unsigned at = 1 + (path & 63) * width;
+        if(width <= 3 && at < cipher_len && (plain[at] & 15) == 3 &&
+           cipher_len - at - 1 >= 4) {
+            memcpy(r->receipt_hash, plain + at + 1, 4);
+            r->receipt_valid = true;
+            snprintf(r->detail, sizeof(r->detail), "Private path receipt");
+        }
     } else if(type == 0 && cipher_len >= 5)
         snprintf(r->detail, sizeof(r->detail), "To Flipper: request type %u", plain[4]);
     else

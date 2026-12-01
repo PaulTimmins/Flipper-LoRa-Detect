@@ -403,6 +403,7 @@ bool lora_mt_describe(LoraPayloadResult* r, bool decrypt_default) {
     return true;
 }
 const char* lora_traffic_type(int type) {
+    if(type == 46) return "MC DM delivered";
     if(type == 16) return "MC Public chat";
     if(type == 17) return "MC hashtag chat";
     if(type == 18) return "MC private text";

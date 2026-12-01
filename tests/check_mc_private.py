@@ -71,6 +71,26 @@ int private_ack(const unsigned char* packet, unsigned length,
     memcpy(ack, result.private_ack, result.private_ack_len);
     return result.private_ack_len;
 }
+int receipt_hash(const unsigned char* packet, unsigned length,
+                 const LoraIdentity* identity, const unsigned char* peer,
+                 unsigned char hash[4]) {
+    LoraPayloadResult result = {0};
+    result.status = LoraPayloadCrcOk;
+    result.payload_complete = true;
+    result.length = length;
+    memcpy(result.data, packet, length);
+    if(!lora_mc_private_describe(&result, identity, peer) || !result.receipt_valid) return 0;
+    memcpy(hash, result.receipt_hash, 4);
+    return 1;
+}
+int plain_ack_hash(const unsigned char* packet, unsigned length, unsigned char hash[4]) {
+    LoraPayloadResult result = {0};
+    result.status = LoraPayloadCrcOk;
+    result.payload_complete = true;
+    result.length = length;
+    memcpy(result.data, packet, length);
+    return lora_mc_plain_ack_hash(&result, hash);
+}
 ''')
     so = tmp / "private.so"
     subprocess.run([
@@ -179,10 +199,11 @@ int private_ack(const unsigned char* packet, unsigned length,
     ack_wave = Wave(first, second, len(first), len(second))
     assert lib.lora_tx_waveform(C.byref(ack_wave), ack_packet, 8, False)
     outgoing = (C.c_uint8 * 128)()
+    sent_hash = (C.c_uint8 * 4)()
     lib.lora_mc_direct_text_packet.restype = C.c_size_t
     dm_len = lib.lora_mc_direct_text_packet(
         outgoing, C.byref(identity), (C.c_uint8 * 32).from_buffer_copy(peer_public),
-        b"Hello from Flipper", 1791754246, 2)
+        b"Hello from Flipper", 1791754246, 2, sent_hash)
     dm = bytes(outgoing[:dm_len])
     assert dm_len == 38 and dm[:4] == bytes([0x09, 0x40, peer_public[0], own_public[0]])
     assert hmac.digest(expected, dm[6:], "sha256")[:2] == dm[4:6]
@@ -190,6 +211,21 @@ int private_ack(const unsigned char* packet, unsigned length,
     assert decrypted[:5] == struct.pack("<I", 1791754246) + b"\0"
     assert decrypted[5:23] == b"Hello from Flipper"
     assert decrypted[23:] == bytes(len(decrypted) - 23)
+    assert bytes(sent_hash) == hashlib.sha256(
+        decrypted[:23] + own_public).digest()[:4]
+    path_clear = b"\x40\x03" + bytes(sent_hash) + bytes(10)
+    path_cipher = Cipher(algorithms.AES(expected[:16]), modes.ECB()).encryptor().update(path_clear)
+    path_packet = bytes([0x21, 0x40, own_public[0], peer_public[0]]) + \
+        hmac.digest(expected, path_cipher, "sha256")[:2] + path_cipher
+    received_hash = (C.c_uint8 * 4)()
+    assert lib.receipt_hash((C.c_uint8 * len(path_packet)).from_buffer_copy(path_packet),
+                            len(path_packet), C.byref(identity),
+                            (C.c_uint8 * 32).from_buffer_copy(peer_public), received_hash)
+    assert bytes(received_hash) == bytes(sent_hash)
+    plain_ack = bytes([0x0D, 0x41, 0xCE, 0xAC]) + bytes(sent_hash) + b"\0\x42"
+    assert lib.plain_ack_hash((C.c_uint8 * len(plain_ack)).from_buffer_copy(plain_ack),
+                              len(plain_ack), received_hash)
+    assert bytes(received_hash) == bytes(sent_hash)
     peer_identity = Identity()
     peer_expanded = bytearray(hashlib.sha512(bytes(range(32, 64))).digest())
     peer_expanded[0] &= 248
@@ -204,7 +240,7 @@ int private_ack(const unsigned char* packet, unsigned length,
     assert lib.lora_tx_waveform(C.byref(dm_wave), outgoing, dm_len, False)
     assert not lib.lora_mc_direct_text_packet(
         outgoing, C.byref(identity), (C.c_uint8 * 32).from_buffer_copy(peer_public),
-        b"", 1, 2)
+        b"", 1, 2, sent_hash)
     tampered = bytearray(packet)
     tampered[-1] ^= 1
     assert not lib.private_text((C.c_uint8 * len(packet)).from_buffer_copy(tampered), len(packet),
@@ -213,4 +249,4 @@ int private_ack(const unsigned char* packet, unsigned length,
     other[2] ^= 1
     assert not lib.private_text((C.c_uint8 * len(packet)).from_buffer_copy(other), len(packet),
                                 C.byref(identity), (C.c_uint8 * 32).from_buffer_copy(peer_public), text)
-    print("PASS signed advert, private MAC/decrypt, independent DM compose and waveform")
+    print("PASS private DM, expected ACK, authenticated path receipt, plain ACK and waveform")
