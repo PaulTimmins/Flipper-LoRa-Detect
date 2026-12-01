@@ -27,3 +27,7 @@ bool lora_node_index_lookup(
 /* Returns the full key only for an unambiguous prefix. */
 bool lora_node_index_lookup_key(
     const LoraNodeIndexIo* io, const uint8_t* prefix, unsigned length, uint8_t key[32]);
+/* Browse append-order records without loading the whole index into RAM. */
+unsigned lora_node_index_count(const LoraNodeIndexIo* io);
+bool lora_node_index_contact(
+    const LoraNodeIndexIo* io, unsigned ordinal, uint8_t key[32], char name[33]);

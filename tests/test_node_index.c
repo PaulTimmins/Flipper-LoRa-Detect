@@ -44,6 +44,12 @@ int main(void) {
     assert(used == before); /* same key updates in place */
     assert(lora_node_index_init(&io)); /* retained on another app start */
     assert(lora_node_index_lookup(&io, first, 2, name) && !strcmp(name, "Rooftop"));
+    assert(lora_node_index_count(&io) == 2);
+    assert(lora_node_index_contact(&io, 0, key, name) && !memcmp(key, first, 32) &&
+           !strcmp(name, "Rooftop"));
+    assert(lora_node_index_contact(&io, 1, key, name) && !memcmp(key, second, 32) &&
+           !strcmp(name, "Another"));
+    assert(!lora_node_index_contact(&io, 2, key, name));
     assert(!lora_node_index_lookup(&io, first, 4, name));
     puts("PASS persistent indexed node lookup, two-byte paths, collision and update");
 }

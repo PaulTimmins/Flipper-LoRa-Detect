@@ -44,5 +44,9 @@ it through the local NodeInfo query. The shared public-channel keys do not chang
 The MC flood advert is signed without a GPS field. Addressed MC private packets
 can be decrypted when a full sender key is in `nodes.idx`. Authenticated private
 text gets an automatic flood ACK; an encrypted return path is not yet sent.
+The **MC contacts / DM** transmitter browses the same SD index and sends an
+encrypted, one-shot flood message to a selected public key. Outbound delivery
+ACKs are not interpreted yet. Advert names and keys are not signature-verified
+on the Flipper.
 `identity.bin`
 contains private keys: keep backups private and never include it in a release.

@@ -138,3 +138,28 @@ bool lora_node_index_lookup_key(
     memcpy(key, candidate, 32);
     return true;
 }
+
+unsigned lora_node_index_count(const LoraNodeIndexIo* io) {
+    if(!valid_io(io)) return 0;
+    uint32_t size = io->size(io->context);
+    if(size < INDEX_BASE || size > INDEX_BASE + LORA_NODE_INDEX_MAX * RECORD_SIZE ||
+       (size - INDEX_BASE) % RECORD_SIZE) return 0;
+    uint8_t magic[8];
+    if(!io->read(io->context, 0, magic, 8) || memcmp(magic, MAGIC, 8)) return 0;
+    return (size - INDEX_BASE) / RECORD_SIZE;
+}
+
+bool lora_node_index_contact(
+    const LoraNodeIndexIo* io, unsigned ordinal, uint8_t key[32], char name[33]) {
+    if(!key || !name || ordinal >= lora_node_index_count(io)) return false;
+    uint8_t entry[RECORD_SIZE];
+    uint32_t at = INDEX_BASE + ordinal * RECORD_SIZE;
+    if(!record(io, at, io->size(io->context), entry) || !entry[36] || entry[36] > 32)
+        return false;
+    for(unsigned i = 0; i < entry[36]; ++i)
+        if(entry[37 + i] < 32 || entry[37 + i] > 126) return false;
+    memcpy(key, entry + 4, 32);
+    memcpy(name, entry + 37, entry[36]);
+    name[entry[36]] = 0;
+    return true;
+}

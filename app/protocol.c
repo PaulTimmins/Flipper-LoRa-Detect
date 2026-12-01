@@ -80,6 +80,31 @@ static uint8_t multiply(uint8_t a, uint8_t b) {
     }
     return v;
 }
+void lora_aes128_ecb_encrypt(uint8_t* data, size_t size, const uint8_t key[16]) {
+    uint8_t rk[176];
+    aes_keys(rk, key);
+    for(size_t off = 0; off + 16 <= size; off += 16) {
+        uint8_t* state = data + off;
+        uint8_t shifted[16];
+        for(unsigned i = 0; i < 16; ++i) state[i] ^= rk[i];
+        for(unsigned round = 1; round <= 10; ++round) {
+            for(unsigned col = 0; col < 4; ++col)
+                for(unsigned row = 0; row < 4; ++row)
+                    shifted[4 * col + row] = sbox[state[4 * ((col + row) % 4) + row]];
+            memcpy(state, shifted, 16);
+            if(round < 10)
+                for(unsigned col = 0; col < 4; ++col) {
+                    uint8_t* v = state + 4 * col;
+                    uint8_t sum = v[0] ^ v[1] ^ v[2] ^ v[3], first = v[0];
+                    v[0] ^= sum ^ xt(v[0] ^ v[1]);
+                    v[1] ^= sum ^ xt(v[1] ^ v[2]);
+                    v[2] ^= sum ^ xt(v[2] ^ v[3]);
+                    v[3] ^= sum ^ xt(v[3] ^ first);
+                }
+            for(unsigned i = 0; i < 16; ++i) state[i] ^= rk[16 * round + i];
+        }
+    }
+}
 void lora_aes128_ecb_decrypt(uint8_t* data, size_t size, const uint8_t key[16]) {
     uint8_t rk[176], inverse[256];
     aes_keys(rk, key);

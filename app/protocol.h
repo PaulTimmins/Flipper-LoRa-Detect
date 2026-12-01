@@ -15,6 +15,7 @@ const char* lora_traffic_type(int type);
 
 bool lora_mc_public_describe(LoraPayloadResult*, bool enabled);
 void lora_aes128_ecb_decrypt(uint8_t*, size_t, const uint8_t key[16]);
+void lora_aes128_ecb_encrypt(uint8_t*, size_t, const uint8_t key[16]);
 
 /* 0: no match; 1: matching but damaged MC reply; 2: CRC-checked match. */
 unsigned lora_query_reply_state(const LoraPayloadResult*, uint32_t tag);

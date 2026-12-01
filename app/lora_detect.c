@@ -50,6 +50,10 @@ typedef struct {
         settings_wait_release;
     uint8_t decode_mode, setting_row;
     bool tx_menu, tx_pending, tx_busy, tx_cancel, flood, tx_review;
+    bool contacts_open, contact_valid, contacts_loading;
+    uint16_t contact_count, contact_row, contact_first;
+    char contact_names[4][33], tx_contact[33];
+    uint8_t contact_hashes[4][2];
     char tx_preview[LORA_MT_MESSAGE_MAX + 1];
     uint8_t tx_row, mc_hop_bytes;
     bool identity_ready, name_invalid, channel_invalid;
@@ -86,6 +90,9 @@ typedef struct {
     char tx_advert_name[LORA_NAME_MAX + 1];
     size_t tx_advert_length;
     bool tx_advert_ready;
+    uint8_t contact_cursor_key[32], tx_recipient[32];
+    bool contact_request, contact_newest;
+    char tx_private_text[LORA_MT_MESSAGE_MAX + 1];
     uint8_t ack_packets[4][8], ack_lengths[4];
     uint8_t ack_head, ack_tail, ack_count;
     LoraMcChannel channel;
@@ -133,12 +140,14 @@ typedef struct {
 #define SETTINGS_COUNT 12
 static const uint8_t setting_ids[] = {11, 12, 7, 8, 9, 10, 0, 1, 2, 3, 6, 4};
 static const LoraTxAction tx_actions[] =
-    {LoraTxMcText, LoraTxMcQuery, LoraTxMcCompose, LoraTxMcAdvert, LoraTxMtText, LoraTxMtQuery, LoraTxMtCompose};
+    {LoraTxMcText, LoraTxMcQuery, LoraTxMcCompose, LoraTxMcAdvert, LoraTxMcDirect,
+     LoraTxMtText, LoraTxMtQuery, LoraTxMtCompose};
 static const char* tx_names[] = {
     "MC Public test",
     "MC local repeaters",
     "MC write message",
     "MC flood advert",
+    "MC contacts / DM",
     "MT LongFast test",
     "MT local node query",
     "MT write message"};
@@ -748,7 +757,7 @@ static bool decode_cancelled(void* context) {
     App* a = context;
     furi_mutex_acquire(a->mutex, FuriWaitForever);
     bool stop = a->model.stop || a->model.decode_mode == 0 || a->model.tx_pending ||
-                a->model.tx_busy || a->ack_count;
+                a->model.tx_busy || a->ack_count || a->contact_request;
     furi_mutex_release(a->mutex);
     return stop;
 }
@@ -785,6 +794,64 @@ static uint32_t node_size(void* context) {
 static bool node_lookup(void* context, const uint8_t* prefix, unsigned length, char name[33]) {
     LoraNodeIndexIo io = {context, node_read_at, node_write_at, node_size};
     return lora_node_index_lookup(&io, prefix, length, name);
+}
+
+static void refresh_contacts(App* a, bool newest) {
+    furi_mutex_acquire(a->mutex, FuriWaitForever);
+    a->contact_request = true;
+    a->contact_newest = newest;
+    a->model.contacts_loading = true;
+    a->model.contact_valid = false;
+    furi_mutex_release(a->mutex);
+}
+
+/* Only the decoder thread touches its open index handle. GUI requests replace
+ * older pending requests and never wait on SD I/O or a long decode. */
+static void service_contacts(App* a) {
+    furi_mutex_acquire(a->mutex, FuriWaitForever);
+    bool request = a->contact_request;
+    bool newest = a->contact_newest;
+    unsigned row = a->model.contact_row;
+    a->contact_request = false;
+    furi_mutex_release(a->mutex);
+    if(!request) return;
+    unsigned count = 0, first = 0;
+    char names[4][33] = {{0}};
+    uint8_t hashes[4][2] = {{0}}, selected[32] = {0};
+    bool valid = false;
+    if(a->node_file) {
+        LoraNodeIndexIo io = {a->node_file, node_read_at, node_write_at, node_size};
+        count = lora_node_index_count(&io);
+        if(newest && count) row = count - 1;
+        if(count && row >= count) row = count - 1;
+        first = row < 3 ? 0 : row - 2;
+        if(first + 4 > count) first = count > 4 ? count - 4 : 0;
+        for(unsigned i = 0; i < 4 && first + i < count; ++i) {
+            uint8_t key[32];
+            if(lora_node_index_contact(&io, first + i, key, names[i])) {
+                hashes[i][0] = key[0];
+                hashes[i][1] = key[1];
+                if(first + i == row) {
+                    memcpy(selected, key, 32);
+                    valid = true;
+                }
+            }
+        }
+    }
+    furi_mutex_acquire(a->mutex, FuriWaitForever);
+    if(a->contact_request) {
+        furi_mutex_release(a->mutex);
+        return;
+    }
+    a->model.contact_count = count;
+    a->model.contact_row = row;
+    a->model.contact_first = first;
+    a->model.contact_valid = valid;
+    a->model.contacts_loading = false;
+    memcpy(a->model.contact_names, names, sizeof(names));
+    memcpy(a->model.contact_hashes, hashes, sizeof(hashes));
+    memcpy(a->contact_cursor_key, selected, sizeof(selected));
+    furi_mutex_release(a->mutex);
 }
 
 /* Run private-key work after the payload callback has unwound. In particular,
@@ -851,6 +918,7 @@ static int32_t decode_worker(void* context) {
         node_file = NULL;
     }
     for(;;) {
+        service_contacts(a);
         furi_mutex_acquire(a->mutex, FuriWaitForever);
         bool stop = a->model.stop;
         furi_mutex_release(a->mutex);
@@ -858,10 +926,14 @@ static int32_t decode_worker(void* context) {
         uint8_t job;
         if(furi_message_queue_get(a->decode_jobs, &job, furi_ms_to_ticks(100)) != FuriStatusOk)
             continue;
-        if(job == 2) {
-            size_t length = lora_mc_advert_packet(
-                a->tx_advert_packet, &a->identity, a->tx_advert_name,
-                a->tx_advert_timestamp, a->tx_advert_width);
+        if(job == 2 || job == 3) {
+            size_t length = job == 2 ?
+                lora_mc_advert_packet(
+                    a->tx_advert_packet, &a->identity, a->tx_advert_name,
+                    a->tx_advert_timestamp, a->tx_advert_width) :
+                lora_mc_direct_text_packet(
+                    a->tx_advert_packet, &a->identity, a->tx_recipient,
+                    a->tx_private_text, a->tx_advert_timestamp, a->tx_advert_width);
             furi_mutex_acquire(a->mutex, FuriWaitForever);
             a->tx_advert_length = length;
             a->tx_advert_ready = true;
@@ -885,7 +957,7 @@ static int32_t decode_worker(void* context) {
                 if((pulses++ & 31) == 0) {
                     furi_mutex_acquire(a->mutex, FuriWaitForever);
                     stop = a->model.stop || a->model.decode_mode == 0 || a->model.tx_pending ||
-                           a->model.tx_busy || a->ack_count;
+                           a->model.tx_busy || a->ack_count || a->contact_request;
                     a->model.decode_progress =
                         (phase * a->capture.count + i) * 100 / (passes * a->capture.count);
                     furi_mutex_release(a->mutex);
@@ -1059,7 +1131,8 @@ static void transmit_once(App* a) {
              timestamp = (uint32_t)((int64_t)furi_hal_rtc_get_timestamp() + a->utc_offset);
     bool mt = action == LoraTxMtText || action == LoraTxMtQuery || action == LoraTxMtCompose;
     bool query = action == LoraTxMcQuery || action == LoraTxMtQuery;
-    bool composed = action == LoraTxMcCompose || action == LoraTxMtCompose;
+    bool composed = action == LoraTxMcCompose || action == LoraTxMtCompose ||
+                    action == LoraTxMcDirect;
     uint32_t carrier = mt ? 906875000U : 910483750U;
     if(!identity_ready) {
         outcome = "Identity save/load failed";
@@ -1095,7 +1168,7 @@ static void transmit_once(App* a) {
         .context = a};
     uint8_t packet[128];
     size_t length = 0;
-    if(action == LoraTxMcAdvert) {
+    if(action == LoraTxMcAdvert || action == LoraTxMcDirect) {
         if(!a->decode_jobs) {
             outcome = "Decoder memory unavailable";
             goto done;
@@ -1104,9 +1177,11 @@ static void transmit_once(App* a) {
         a->tx_advert_timestamp = timestamp;
         a->tx_advert_width = mc_hop_bytes;
         memcpy(a->tx_advert_name, name, sizeof(name));
+        if(action == LoraTxMcDirect)
+            memcpy(a->tx_private_text, message, sizeof(a->tx_private_text));
         a->tx_advert_ready = false;
         furi_mutex_release(a->mutex);
-        uint8_t job = 2;
+        uint8_t job = action == LoraTxMcAdvert ? 2 : 3;
         if(furi_message_queue_put(a->decode_jobs, &job, furi_ms_to_ticks(1000)) != FuriStatusOk) {
             outcome = "Signer busy";
             goto done;
@@ -1119,7 +1194,8 @@ static void transmit_once(App* a) {
             furi_mutex_release(a->mutex);
             if(ready) break;
             if(tx_cancelled(a) || (int32_t)(furi_get_tick() - deadline) >= 0) {
-                outcome = "Advert signing timeout";
+                outcome = action == LoraTxMcAdvert ? "Advert signing timeout" :
+                                                       "Private compose timeout";
                 goto done;
             }
         }
@@ -1216,6 +1292,7 @@ done:
                 outcome,
                 query ? "local query" :
                 action == LoraTxMcAdvert ? "flood advert" :
+                action == LoraTxMcDirect ? "private flood" :
                 flood ? "flood test" :
                         "local test");
             storage_file_write(file, line, n);
@@ -1224,7 +1301,7 @@ done:
                     line,
                     sizeof(line),
                     "Sent on %s: %s\n\n",
-                    mt ? "LongFast" : "MC Public",
+                    mt ? "LongFast" : action == LoraTxMcDirect ? "MC private" : "MC Public",
                     message);
                 storage_file_write(file, line, n);
             }
@@ -1434,15 +1511,39 @@ static void draw(Canvas* canvas, void* context) {
     furi_mutex_release(a->mutex);
     if(m->tx_menu) {
         canvas_set_font(canvas, FontSecondary);
+        if(m->contacts_open) {
+            char line[48];
+            snprintf(line, sizeof(line), "MC contacts %u/%u", m->contact_count ? m->contact_row + 1 : 0,
+                     m->contact_count);
+            canvas_draw_str(canvas, 0, 8, line);
+            canvas_draw_line(canvas, 0, 10, 127, 10);
+            if(m->contacts_loading) canvas_draw_str(canvas, 0, 30, "Loading contacts...");
+            else if(!m->contact_count) canvas_draw_str(canvas, 0, 30, "No saved adverts yet");
+            for(unsigned i = 0; i < 4 && m->contact_first + i < m->contact_count; ++i) {
+                snprintf(line, sizeof(line), "%c %.15s %02X%02X",
+                         m->contact_first + i == m->contact_row ? '>' : ' ',
+                         m->contact_names[i][0] ? m->contact_names[i] : "(invalid)",
+                         m->contact_hashes[i][0], m->contact_hashes[i][1]);
+                canvas_draw_str(canvas, 0, 21 + i * 10, line);
+            }
+            canvas_draw_str(canvas, 0, 64, "OK compose  Back: TX");
+            return;
+        }
         if(m->tx_review) {
-            canvas_draw_str(canvas, 0, 8, tx_names[m->tx_row]);
+            char heading[40];
+            if(tx_actions[m->tx_row] == LoraTxMcDirect) {
+                snprintf(heading, sizeof(heading), "To %.18s", m->tx_contact);
+                canvas_draw_str(canvas, 0, 8, heading);
+            } else canvas_draw_str(canvas, 0, 8, tx_names[m->tx_row]);
             char line[23];
             for(unsigned i = 0; i < 3; ++i) {
                 size_t offset = i * 22, n = strlen(m->tx_preview);
                 snprintf(line, sizeof(line), "%.22s", offset < n ? m->tx_preview + offset : "");
                 canvas_draw_str(canvas, 0, 23 + i * 10, line);
             }
-            canvas_draw_str(canvas, 0, 54, m->flood ? "Route: Flood" : "Route: Local");
+            canvas_draw_str(canvas, 0, 54,
+                            tx_actions[m->tx_row] == LoraTxMcDirect ? "Private / Flood" :
+                            m->flood ? "Route: Flood" : "Route: Local");
             canvas_draw_str(canvas, 0, 64, "OK send  Back edit");
             return;
         }
@@ -1725,9 +1826,12 @@ static void edit_channel(App* a, Gui* gui) {
 }
 static void compose_message(App* a, Gui* gui) {
     bool mt = tx_actions[a->model.tx_row] == LoraTxMtCompose;
-    size_t limit = mt ? LORA_MT_MESSAGE_MAX : lora_mc_message_limit(a->model.node_name);
+    bool direct = tx_actions[a->model.tx_row] == LoraTxMcDirect;
+    size_t limit = mt || direct ? LORA_MT_MESSAGE_MAX :
+                                  lora_mc_message_limit(a->model.node_name);
     a->draft[limit] = 0;
-    edit_text(a, gui, a->draft, limit, mt ? "LongFast" : "MC Public", false);
+    edit_text(a, gui, a->draft, limit,
+              mt ? "LongFast" : direct ? "MC private" : "MC Public", false);
     furi_mutex_acquire(a->mutex, FuriWaitForever);
     a->model.tx_review = a->keyboard_saved && a->draft[0];
     snprintf(a->model.tx_preview, sizeof(a->model.tx_preview), "%s", a->draft);
@@ -1765,11 +1869,32 @@ int32_t lora_detect_app(void* context) {
         InputEvent event;
         if(furi_message_queue_get(a->input, &event, furi_ms_to_ticks(100)) == FuriStatusOk) {
             bool save = false, preview_sound = false, wake_screen = false, compose = false,
-                 rename = false, edit_hashtag = false;
+                 rename = false, edit_hashtag = false, refresh_list = false,
+                 newest_contact = false;
             furi_mutex_acquire(a->mutex, FuriWaitForever);
             Model* m = &a->model;
             if(m->tx_menu) {
-                if(event.type == InputTypeShort) {
+                if(m->contacts_open &&
+                   (event.type == InputTypeShort || event.type == InputTypeRepeat)) {
+                    if(event.key == InputKeyBack && event.type == InputTypeShort)
+                        m->contacts_open = false;
+                    else if(event.key == InputKeyUp && m->contact_row) {
+                        --m->contact_row;
+                        refresh_list = true;
+                    } else if(event.key == InputKeyDown &&
+                              m->contact_row + 1 < m->contact_count) {
+                        ++m->contact_row;
+                        refresh_list = true;
+                    } else if(event.key == InputKeyOk && event.type == InputTypeShort &&
+                              m->contact_valid) {
+                        memcpy(a->tx_recipient, a->contact_cursor_key, 32);
+                        unsigned shown = m->contact_row - m->contact_first;
+                        memcpy(m->tx_contact, m->contact_names[shown], sizeof(m->tx_contact));
+                        m->contacts_open = false;
+                        a->draft[0] = 0;
+                        compose = true;
+                    }
+                } else if(event.type == InputTypeShort) {
                     if(event.key == InputKeyBack) {
                         if(m->tx_busy || m->tx_pending)
                             m->tx_cancel = true;
@@ -1786,15 +1911,19 @@ int32_t lora_detect_app(void* context) {
                             m->tx_row = (m->tx_row + 1) % COUNT_OF(tx_actions);
                         if(event.key == InputKeyOk) {
                             LoraTxAction action = tx_actions[m->tx_row];
-                            if(!m->tx_review &&
-                               (action == LoraTxMcCompose || action == LoraTxMtCompose))
+                            if(!m->tx_review && action == LoraTxMcDirect) {
+                                m->contacts_open = true;
+                                refresh_list = newest_contact = true;
+                            } else if(!m->tx_review &&
+                                      (action == LoraTxMcCompose || action == LoraTxMtCompose))
                                 compose = true;
                             else {
                                 m->tx_pending = true;
                                 m->tx_review = false;
                             }
                             m->tx_cancel = false;
-                            snprintf(m->tx_status, sizeof(m->tx_status), "Preparing...");
+                            if(!m->contacts_open)
+                                snprintf(m->tx_status, sizeof(m->tx_status), "Preparing...");
                         }
                     }
                 }
@@ -1866,6 +1995,7 @@ int32_t lora_detect_app(void* context) {
                 m->details = !m->details;
             }
             furi_mutex_release(a->mutex);
+            if(refresh_list) refresh_contacts(a, newest_contact);
             if(compose) compose_message(a, gui);
             if(rename) edit_name(a, gui);
             if(edit_hashtag) edit_channel(a, gui);

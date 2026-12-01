@@ -150,3 +150,11 @@ decrypted that packet as `Test!`. The ACK-enabled build starts on official 1.5.1
 with about 5.2 KB free heap and 2.5 KB unused decoder stack before new traffic.
 Live private decryption and remote delivery acknowledgment still need a second
 message after the sender-key cache is populated.
+
+Contact-list / outbound private build (2026-11-30): the first picker attempted
+to open `nodes.idx` through a second SD handle while the decoder held it and
+blocked the app UI. The picker was changed to request pages from the decoder's
+existing handle without waiting in the GUI thread. On official firmware 1.5.1,
+the list and Up/Down/Back controls worked. The user selected PaulTest, sent a
+private message, and confirmed that PaulTest received it. The host test also
+decrypted the generated packet independently and generated its bounded waveform.

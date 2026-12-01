@@ -1,6 +1,7 @@
 #include "mc_private.h"
 #include "crypto/tweetnacl.h"
 #include "protocol.h"
+#include "transmit.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -39,6 +40,35 @@ size_t lora_mc_ack_packet(
     memcpy(out + 2, hash, hash_length);
     if(hash_length == 6) out[7] = discriminator;
     return hash_length + 2;
+}
+
+size_t lora_mc_direct_text_packet(
+    uint8_t out[128], const LoraIdentity* identity, const uint8_t recipient[32],
+    const char* text, uint32_t timestamp, uint8_t hop_width) {
+    if(!out || !identity || !recipient || !text || hop_width < 1 || hop_width > 3 ||
+       !identity->mc_public[0] || !recipient[0]) return 0;
+    size_t text_len = strlen(text);
+    if(!text_len || text_len > LORA_MT_MESSAGE_MAX) return 0;
+    uint8_t secret[32], digest[32];
+    if(lora_ed25519_exchange(secret, recipient, identity->mc_private)) return 0;
+    out[0] = 0x09; /* TXT_MSG, flood route, v1. */
+    out[1] = (hop_width - 1) << 6;
+    out[2] = recipient[0];
+    out[3] = identity->mc_public[0];
+    size_t clear_len = 5 + text_len;
+    size_t encrypted_len = (clear_len + 15) & ~(size_t)15;
+    uint8_t* cipher = out + 6;
+    memset(cipher, 0, encrypted_len);
+    for(unsigned i = 0; i < 4; ++i) cipher[i] = (uint8_t)(timestamp >> (8 * i));
+    cipher[4] = 0; /* first attempt, TXT_TYPE_PLAIN */
+    memcpy(cipher + 5, text, text_len);
+    lora_aes128_ecb_encrypt(cipher, encrypted_len, secret);
+    lora_mc_hmac_sha256(secret, cipher, encrypted_len, digest);
+    out[4] = digest[0];
+    out[5] = digest[1];
+    memset(secret, 0, sizeof(secret));
+    memset(digest, 0, sizeof(digest));
+    return 6 + encrypted_len;
 }
 
 bool lora_mc_private_describe(

@@ -301,7 +301,16 @@ and [Meshtastic key generation](https://github.com/meshtastic/firmware/blob/mast
 ### Test transmission and local discovery
 
 Right opens **test**, **local query**, and **write message** for each protocol,
-plus **MC flood advert**.
+plus **MC flood advert** and **MC contacts / DM**. The contacts picker reads
+the persistent `nodes.idx` advert database from the SD card one page at a time.
+Up/Down scrolls through names, with a short public-key prefix shown to distinguish
+duplicate names. OK selects a key and opens the text keyboard; Done previews the
+recipient and text, then OK sends once. A recipient without a stored route is
+reached using a MeshCore flood packet whose encrypted payload names only that
+public key. The app does not yet interpret the encrypted return path or confirm
+delivery of outbound private messages. The saved names come from received
+adverts whose signatures are not verified on the Flipper; check the key before
+sending sensitive text.
 Choose **MC write message** or **MT write message** to open the Flipper keyboard.
 The chat keyboard has visible **Space**, **Del**, case, and **123** punctuation keys.
 Select **Done** to preview, then OK to send once; Back returns to editing,

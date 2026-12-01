@@ -178,6 +178,33 @@ int private_ack(const unsigned char* packet, unsigned length,
     assert bytes(ack_packet) == b"\x0d\x40" + expected_ack + b"\x00\x5a"
     ack_wave = Wave(first, second, len(first), len(second))
     assert lib.lora_tx_waveform(C.byref(ack_wave), ack_packet, 8, False)
+    outgoing = (C.c_uint8 * 128)()
+    lib.lora_mc_direct_text_packet.restype = C.c_size_t
+    dm_len = lib.lora_mc_direct_text_packet(
+        outgoing, C.byref(identity), (C.c_uint8 * 32).from_buffer_copy(peer_public),
+        b"Hello from Flipper", 1791754246, 2)
+    dm = bytes(outgoing[:dm_len])
+    assert dm_len == 38 and dm[:4] == bytes([0x09, 0x40, peer_public[0], own_public[0]])
+    assert hmac.digest(expected, dm[6:], "sha256")[:2] == dm[4:6]
+    decrypted = Cipher(algorithms.AES(expected[:16]), modes.ECB()).decryptor().update(dm[6:])
+    assert decrypted[:5] == struct.pack("<I", 1791754246) + b"\0"
+    assert decrypted[5:23] == b"Hello from Flipper"
+    assert decrypted[23:] == bytes(len(decrypted) - 23)
+    peer_identity = Identity()
+    peer_expanded = bytearray(hashlib.sha512(bytes(range(32, 64))).digest())
+    peer_expanded[0] &= 248
+    peer_expanded[31] &= 63
+    peer_expanded[31] |= 64
+    peer_identity.mc_private[:] = peer_expanded
+    peer_identity.mc_public[:] = peer_public
+    assert lib.private_text((C.c_uint8 * dm_len).from_buffer_copy(dm), dm_len,
+                            C.byref(peer_identity), (C.c_uint8 * 32).from_buffer_copy(own_public), text)
+    assert text.value == b"Hello from Flipper"
+    dm_wave = Wave(first, second, len(first), len(second))
+    assert lib.lora_tx_waveform(C.byref(dm_wave), outgoing, dm_len, False)
+    assert not lib.lora_mc_direct_text_packet(
+        outgoing, C.byref(identity), (C.c_uint8 * 32).from_buffer_copy(peer_public),
+        b"", 1, 2)
     tampered = bytearray(packet)
     tampered[-1] ^= 1
     assert not lib.private_text((C.c_uint8 * len(packet)).from_buffer_copy(tampered), len(packet),
@@ -186,4 +213,4 @@ int private_ack(const unsigned char* packet, unsigned length,
     other[2] ^= 1
     assert not lib.private_text((C.c_uint8 * len(packet)).from_buffer_copy(other), len(packet),
                                 C.byref(identity), (C.c_uint8 * 32).from_buffer_copy(peer_public), text)
-    print("PASS signed GPS-free advert, independent key exchange, private MAC/decrypt, rejection")
+    print("PASS signed advert, private MAC/decrypt, independent DM compose and waveform")
