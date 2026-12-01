@@ -28,12 +28,15 @@ int main(void) {
     LoraNodeIndexIo io = {NULL, read_at, write_at, size};
     uint8_t first[32] = {0xCE, 0xAC}, second[32] = {0xCE, 0xAD};
     char name[33];
+    uint8_t key[32];
     assert(lora_node_index_init(&io) && used == 1032);
     assert(lora_node_index_put(&io, first, "PaulHouse") == LoraNodeIndexUpdated);
     assert(lora_node_index_lookup(&io, first, 1, name) && !strcmp(name, "PaulHouse"));
     assert(lora_node_index_put(&io, second, "Another") == LoraNodeIndexUpdated);
     assert(!lora_node_index_lookup(&io, first, 1, name));
+    assert(!lora_node_index_lookup_key(&io, first, 1, key));
     assert(lora_node_index_lookup(&io, first, 2, name) && !strcmp(name, "PaulHouse"));
+    assert(lora_node_index_lookup_key(&io, first, 2, key) && !memcmp(key, first, 32));
     assert(lora_node_index_lookup(&io, second, 32, name) && !strcmp(name, "Another"));
     uint32_t before = used;
     assert(lora_node_index_put(&io, first, "Rooftop") == LoraNodeIndexUpdated);

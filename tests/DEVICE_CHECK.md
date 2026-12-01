@@ -129,3 +129,19 @@ channel MAC. The app correctly left their channel names unknown and continued
 logging CRC-valid packets. Decoder stack minimum unused space was 1,172 bytes.
 The successful catalogue MAC fixture was host-tested; no catalogue channel
 match was heard during this device check.
+
+GPS-free advert / addressed-private build (2026-11-30): the independent host
+test verified the Ed25519 signature, no-location appdata, X25519 shared secret,
+private ciphertext MAC/decrypt, and coherent demodulation of the 110-byte OOK
+advert waveform to an exact packet and LoRa CRC. On official 1.5.1, the first
+on-device signing path overflowed the radio worker stack. Signing was moved to
+the decoder thread. The device log then recorded `TX action=6 id=88 ... Sent`;
+the nearby repeater initially did not report a new node. A subsequent send of
+the lower-memory build was received as the Flipper advertisement, as confirmed
+by the user on the MeshCore node.
+The first 6 KB decoder-stack build later exhausted heap under live reception.
+The final build uses a 5 KB decoder stack and four retained results per capture;
+after a live completed decode, `top` showed LoRaDecode and LoRaRx running, about
+6.7 KB free heap, and 2.3 KB minimum unused decoder stack. A full queue now
+skips the decode job rather than asserting. Live inbound private decryption and
+remote delivery acknowledgment were not demonstrated.

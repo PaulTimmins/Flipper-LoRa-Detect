@@ -1,5 +1,10 @@
 #ifndef TWEETNACL_H
 #define TWEETNACL_H
+int lora_ed25519_sign_expanded(unsigned char sig[64], const unsigned char *message,
+                              unsigned long long length, const unsigned char expanded[64],
+                              const unsigned char public_key[32]);
+int lora_ed25519_exchange(unsigned char secret[32], const unsigned char peer[32],
+                          const unsigned char expanded[64]);
 #define crypto_auth_PRIMITIVE "hmacsha512256"
 #define crypto_auth crypto_auth_hmacsha512256
 #define crypto_auth_verify crypto_auth_hmacsha512256_verify

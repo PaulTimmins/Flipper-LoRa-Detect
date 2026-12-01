@@ -10,7 +10,8 @@ typedef enum {
     LoraTxMtText,
     LoraTxMtQuery,
     LoraTxMcCompose,
-    LoraTxMtCompose
+    LoraTxMtCompose,
+    LoraTxMcAdvert
 } LoraTxAction;
 /* Waveform storage borrows capture/decoder RAM only while their worker is idle. */
 typedef struct {

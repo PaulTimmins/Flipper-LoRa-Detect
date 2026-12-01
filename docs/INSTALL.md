@@ -41,5 +41,7 @@ Version 0.8 generates separate per-device MeshCore and Meshtastic keypairs on
 first launch and preserves valid existing MT node IDs. Keys remain stable when
 you rename the device. MeshCore Public uses the saved name; Meshtastic announces
 it through the local NodeInfo query. The shared public-channel keys do not change.
-Signed adverts and private messaging are not implemented yet. `identity.bin`
+The MC flood advert is signed without a GPS field. Addressed MC private packets
+can be decrypted when a full sender key is in `nodes.idx`; delivery ACKs and
+reply paths are not implemented. `identity.bin`
 contains private keys: keep backups private and never include it in a release.

@@ -2,7 +2,7 @@ CC ?= cc
 CFLAGS ?= -O2 -std=c11 -Wall -Wextra -Werror -pedantic
 LDLIBS = -lm
 
-all: host_detect test_detector host_payload test_payload test_report test_protocol test_capture test_channel_catalog test_node_cache test_node_index
+all: host_detect test_detector host_payload test_payload test_report test_protocol test_capture test_channel_catalog test_node_cache test_node_index test_decode_policy
 host_detect: host_detect.c ../app/detector.c ../app/detector.h
 	$(CC) $(CFLAGS) host_detect.c ../app/detector.c $(LDLIBS) -o $@
 test_detector: test_detector.c ../app/detector.c ../app/detector.h
@@ -23,11 +23,14 @@ test_node_cache: test_node_cache.c ../app/node_cache.c ../app/node_cache.h ../ap
 	$(CC) $(CFLAGS) test_node_cache.c ../app/node_cache.c -o $@
 test_node_index: test_node_index.c ../app/node_index.c ../app/node_index.h
 	$(CC) $(CFLAGS) test_node_index.c ../app/node_index.c -o $@
+test_decode_policy: test_decode_policy.c ../app/decode_policy.c ../app/decode_policy.h
+	$(CC) $(CFLAGS) test_decode_policy.c ../app/decode_policy.c -o $@
 check: all
 	./test_capture
 	./test_channel_catalog
 	./test_node_cache
 	./test_node_index
+	./test_decode_policy
 	./test_detector
 	./test_payload
 	./test_report
@@ -36,6 +39,7 @@ check: all
 	python3 check_payload.py
 	python3 check_transmit.py
 	python3 check_identity.py
+	python3 check_mc_private.py
 clean:
-	rm -f host_detect test_detector host_payload test_payload test_report test_protocol test_capture test_channel_catalog test_node_cache test_node_index
+	rm -f host_detect test_detector host_payload test_payload test_report test_protocol test_capture test_channel_catalog test_node_cache test_node_index test_decode_policy
 .PHONY: all check clean

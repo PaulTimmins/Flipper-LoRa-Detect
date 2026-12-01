@@ -24,3 +24,6 @@ LoraNodeIndexPutResult
 /* Prefix length 1, 2, 3, or 32; succeeds only for a unique public key. */
 bool lora_node_index_lookup(
     const LoraNodeIndexIo* io, const uint8_t* prefix, unsigned length, char name[33]);
+/* Returns the full key only for an unambiguous prefix. */
+bool lora_node_index_lookup_key(
+    const LoraNodeIndexIo* io, const uint8_t* prefix, unsigned length, uint8_t key[32]);

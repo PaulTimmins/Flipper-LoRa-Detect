@@ -202,6 +202,11 @@ is temporarily tight at launch, allocation is retried once per second. Common
 pulses use one 16-bit word; long gaps use a three-word escape, retaining full
 microsecond precision. The allocation check reserves room for decoder and service
 threads and checks the largest contiguous heap block.
+For a single complete, CRC-valid MeshCore direct packet addressed to another
+node, Thorough stops after the first successful timing pass. It still records
+the destination and packet type. Packets addressed to this Flipper, damaged
+packets, groups, adverts, and captures with multiple detections retain the full
+search. The initial radio capture remains bounded by its normal time limit.
 
 The MT LongFast chat option tries only the public LongFast PSK/channel hash, and only after a
 packet passes CRC. It can label node info, routing, traceroute query/reply, neighbor,
@@ -219,8 +224,14 @@ destination names; an anonymous request's visible sender public key permits an
 exact lookup. Payload source and destination hashes are one byte, so collisions
 stay unnamed. Two-byte route hop prefixes can identify likely repeaters and
 appear in the phone log's Route field. Advert signatures are not verified, and
-the encrypted request subtype remains hidden without the recipient's private
-key. The SD index persists across app restarts.
+the encrypted request subtype remains hidden unless the packet is addressed to
+this Flipper and the sender's full public key is known. For addressed MeshCore
+packets, the app uses its saved private key and a unique sender key from the SD
+advert index; anonymous requests carry the sender key themselves. It checks the
+protocol's two-byte ciphertext MAC before displaying text or a request subtype.
+Hash collisions and missing adverts prevent decryption of ordinary direct
+packets. The two-byte MAC has limited authentication strength, so its match is
+reported as such. The SD index persists across app restarts.
 
 Build with `ufbt` using the SDK matching your Flipper firmware (official 1.4.3 or 1.5.1). Host checks require a C compiler
 and Python with `numpy`, `scipy`, and `cryptography`:
@@ -268,9 +279,11 @@ Meshtastic node-database collision-resolution mechanism.
 
 Public chat still uses the standard **shared channel keys**. MC Public packets
 carry no sender public key; MT's 32-bit node number is separate from its keypair.
-The stored identity keys are ready for future identity features, but this app does
-**not yet send signed MeshCore adverts, advertise MT PKI support, or implement
-private messaging**. A displayed Public sender name is not authenticated.
+The saved MeshCore key now signs a GPS-free flood advert and decrypts addressed
+MeshCore private packets when the sender key is available. Inbound messages are
+receive-only for now: the app does not emit MeshCore ACKs or reply paths, so a
+sender may report an unacknowledged delivery. It does not advertise MT PKI
+support. A displayed Public sender name is not authenticated.
 
 `identity.bin` contains private keys and is bound to the Flipper hardware UID.
 Copying an initialized SD card to a different Flipper creates new keys and a new
@@ -285,7 +298,8 @@ and [Meshtastic key generation](https://github.com/meshtastic/firmware/blob/mast
 
 ### Test transmission and local discovery
 
-Right opens three actions for each protocol: **test**, **local query**, and **write message**.
+Right opens **test**, **local query**, and **write message** for each protocol,
+plus **MC flood advert**.
 Choose **MC write message** or **MT write message** to open the Flipper keyboard.
 The chat keyboard has visible **Space**, **Del**, case, and **123** punctuation keys.
 Select **Done** to preview, then OK to send once; Back returns to editing,
@@ -297,7 +311,9 @@ MC uses US/CA 910.525 MHz, SF7/BW62.5/CR4/5. MT uses US LongFast 906.875 MHz,
 SF11/BW250/CR4/5. Actions select their own fixed network profile, then leave the app
 in Watch mode on that profile. The Channel menu controls listening, not arbitrary TX tuning.
 TX route applies to test messages: MC Flood or empty-path Direct; MT three-hop or
-zero-hop broadcast. Queries are always local, regardless of TX route.
+zero-hop broadcast. Queries are always local, regardless of TX route. The MC
+advert always floods and includes the saved node name and public key, but no
+coordinates or location flag. It has a one-minute cooldown.
 
 **MC hop bytes** selects 1-, 2-, or 3-byte MeshCore path hashes, with **2 bytes**
 as the default, including when upgrading existing settings. It applies to both
@@ -322,8 +338,8 @@ Decoding/chat settings still apply; enable decoding and MT LongFast chat for MT 
 The receive capture remains bounded, so dense simultaneous responses can be missed.
 
 The transmit worker cancels decoding before borrowing its memory. It precomputes a
-packed waveform, sends it via timer/DMA, then restores RX before logging. MC uses 1 us
-samples; MT uses a centered -125–125 kHz chirp at 2 us sampling to reduce the
+packed waveform, sends it via timer/DMA, then restores RX before logging. MC messages use 1 us
+samples; the longer MC advert also uses 2 us samples. MT uses a centered -125–125 kHz chirp at 2 us sampling to reduce the
 pulse rate enough for the stock DMA refill path. Its conjugate chirp is also emitted. Longer MT packets temporarily allocate a
 2 KB waveform extension, released before returning to RX; insufficient headroom
 rejects the send rather than disabling decoding. TX completion means the burst ended,
@@ -356,7 +372,8 @@ it captures up to 2.5 seconds (or 8,192 packed 16-bit words), then decodes on a 
 can take around 1–2 minutes with live reception running and may improve tentative candidates. The radio
 keeps detecting while a snippet is processed; packets arriving during decoding are
 skipped for payload capture, counted on screen, and still logged when recording. They
-do not replace the captured packets in history. The footer shows progress and elapsed
+do not replace the captured packets in history. A snippet retains at most four
+decoded results so SD logging and the decoder have enough heap. The footer shows progress and elapsed
 seconds, then `Done`; an unsuccessful attempt ends with `No payload recovered`. A retune or lost samples abort an unfinished capture. Previously captured snippets
 can finish decoding after a retune, with their original frequency and RSSI. The Python decoder remains more capable at recovering damaged signals.
 

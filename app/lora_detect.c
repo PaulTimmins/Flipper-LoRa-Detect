@@ -7,6 +7,8 @@
 #include "channel_catalog.h"
 #include "node_cache.h"
 #include "node_index.h"
+#include "mc_private.h"
+#include "decode_policy.h"
 #include <gui/view_dispatcher.h>
 #include <input/input.h>
 #include <notification/notification_messages.h>
@@ -78,6 +80,12 @@ typedef struct {
     bool keyboard_saved;
     char draft[LORA_MT_MESSAGE_MAX + 1];
     LoraIdentity identity;
+    uint8_t tx_advert_packet[128];
+    uint32_t tx_advert_timestamp;
+    uint8_t tx_advert_width;
+    char tx_advert_name[LORA_NAME_MAX + 1];
+    size_t tx_advert_length;
+    bool tx_advert_ready;
     LoraMcChannel channel;
     LoraNodeCache node_cache;
     uint32_t next_tx, tx_cooldown;
@@ -98,7 +106,10 @@ typedef struct {
             uint32_t timestamp;
         } signals[8];
         unsigned signal_count;
-        LoraPayloadResult best[8];
+        /* The same 2.5-second capture rarely contains four complete packets.
+         * Retaining four results preserves the usual burst while freeing
+         * heap for SD writes and the signed advert's decoder thread. */
+        LoraPayloadResult best[4];
         unsigned best_count;
         bool capturing, busy;
     } capture;
@@ -120,11 +131,12 @@ typedef struct {
 #define SETTINGS_COUNT 12
 static const uint8_t setting_ids[] = {11, 12, 7, 8, 9, 10, 0, 1, 2, 3, 6, 4};
 static const LoraTxAction tx_actions[] =
-    {LoraTxMcText, LoraTxMcQuery, LoraTxMcCompose, LoraTxMtText, LoraTxMtQuery, LoraTxMtCompose};
+    {LoraTxMcText, LoraTxMcQuery, LoraTxMcCompose, LoraTxMcAdvert, LoraTxMtText, LoraTxMtQuery, LoraTxMtCompose};
 static const char* tx_names[] = {
     "MC Public test",
     "MC local repeaters",
     "MC write message",
+    "MC flood advert",
     "MT LongFast test",
     "MT local node query",
     "MT write message"};
@@ -438,6 +450,8 @@ static bool
         if(ok && result->text[0]) {
             const char* label = result->packet_type == 17 ?
                                     "Hashtag channel MAC matched; sender unverified\nChat: " :
+                                result->packet_type == 18 ?
+                                    "Private two-byte MAC matched; sender key from advert cache\nChat: " :
                                 result->public_mac_ok ?
                                     "Public channel MAC matched; sender unverified\nChat: " :
                                     "Chat: ";
@@ -689,7 +703,19 @@ static void capture_finish(App* a) {
         if(a->model.heard[i].payload_state == 6) a->model.heard[i].payload_state = 1;
     furi_mutex_release(a->mutex);
     uint8_t job = 1;
-    furi_check(furi_message_queue_put(a->decode_jobs, &job, 0) == FuriStatusOk);
+    if(furi_message_queue_put(a->decode_jobs, &job, 0) != FuriStatusOk) {
+        /* TX signing and radio captures share the one-slot worker queue. A
+         * late capture can race the signer; keep RX alive and mark it skipped. */
+        furi_mutex_acquire(a->mutex, FuriWaitForever);
+        for(unsigned i = 0; i < a->model.count; ++i)
+            if(a->model.heard[i].generation == a->capture.generation &&
+               a->model.heard[i].payload_state == 1)
+                a->model.heard[i].payload_state = 7;
+        ++a->model.decode_skipped;
+        a->model.decoding = false;
+        a->capture.busy = false;
+        furi_mutex_release(a->mutex);
+    }
 }
 
 static void capture_feed(App* a, uint32_t word) {
@@ -755,6 +781,46 @@ static bool node_lookup(void* context, const uint8_t* prefix, unsigned length, c
     return lora_node_index_lookup(&io, prefix, length, name);
 }
 
+/* Run private-key work after the payload callback has unwound. In particular,
+ * this avoids stacking X25519 on top of the bounded CRC recovery search. */
+static void describe_addressed_private(App* a) {
+    if(!a->model.identity_ready) return;
+    for(unsigned i = 0; i < a->capture.best_count; ++i) {
+        LoraPayloadResult* r = &a->capture.best[i];
+        if(r->meshtastic || r->status != LoraPayloadCrcOk || !r->payload_complete ||
+           r->length < 6 || (r->packet_type != 0 && r->packet_type != 1 &&
+                             r->packet_type != 2 && r->packet_type != 7 &&
+                             r->packet_type != 8))
+            continue;
+        uint8_t sender[32];
+        const uint8_t* peer = NULL;
+        if(r->packet_type != 7 && a->node_file) {
+            unsigned at = (r->data[0] & 3) == 0 || (r->data[0] & 3) == 3 ? 5 : 1;
+            if(at < r->length) {
+                unsigned path = r->data[at++];
+                at += (path & 63) * ((path >> 6) + 1);
+                if(at + 1 < r->length && r->data[at] == a->identity.mc_public[0]) {
+                    LoraNodeIndexIo io = {a->node_file, node_read_at, node_write_at, node_size};
+                    if(lora_node_index_lookup_key(&io, r->data + at + 1, 1, sender))
+                        peer = sender;
+                }
+            }
+        }
+        if(!lora_mc_private_describe(r, &a->identity, peer)) continue;
+        furi_mutex_acquire(a->mutex, FuriWaitForever);
+        for(unsigned j = 0; j < a->model.count; ++j) {
+            Heard* heard = &a->model.heard[j];
+            if(heard->event.time_us == r->detection_time &&
+               heard->generation == a->capture.generation &&
+               heard->frequency == a->capture.frequency) {
+                heard->packet_type = r->packet_type;
+                memcpy(heard->detail, r->detail, sizeof(heard->detail));
+            }
+        }
+        furi_mutex_release(a->mutex);
+    }
+}
+
 static int32_t decode_worker(void* context) {
     App* a = context;
     File* catalog_file = storage_file_alloc(a->storage);
@@ -786,6 +852,16 @@ static int32_t decode_worker(void* context) {
         uint8_t job;
         if(furi_message_queue_get(a->decode_jobs, &job, furi_ms_to_ticks(100)) != FuriStatusOk)
             continue;
+        if(job == 2) {
+            size_t length = lora_mc_advert_packet(
+                a->tx_advert_packet, &a->identity, a->tx_advert_name,
+                a->tx_advert_timestamp, a->tx_advert_width);
+            furi_mutex_acquire(a->mutex, FuriWaitForever);
+            a->tx_advert_length = length;
+            a->tx_advert_ready = true;
+            furi_mutex_release(a->mutex);
+            continue;
+        }
         a->capture.best_count = 0;
         static const float phases[] = {0, -0.5f, -0.25f, 0.25f, 0.5f};
         unsigned passes = a->capture.decode_mode == 2 ? COUNT_OF(phases) : 1;
@@ -817,6 +893,15 @@ static int32_t decode_worker(void* context) {
             }
             if(stop) break;
             lora_payload_end(a->payload);
+            describe_addressed_private(a);
+            if(a->model.identity_ready &&
+               (lora_decode_foreign_direct(
+                    a->capture.best, a->capture.best_count, a->capture.signal_count,
+                    a->identity.mc_public[0]) ||
+                (a->capture.best_count == 1 && a->capture.signal_count == 1 &&
+                 a->capture.best[0].packet_type == 18 &&
+                 a->capture.best[0].status == LoraPayloadCrcOk)))
+                break;
         }
         furi_mutex_acquire(a->mutex, FuriWaitForever);
         bool logging = a->model.logging && !a->model.stop;
@@ -981,9 +1066,39 @@ static void transmit_once(App* a) {
         .second_size = a->payload ? sizeof(*a->payload) : 0,
         .cancelled = tx_cancelled,
         .context = a};
-    uint8_t packet[64];
-    size_t length =
-        composed ?
+    uint8_t packet[128];
+    size_t length = 0;
+    if(action == LoraTxMcAdvert) {
+        if(!a->decode_jobs) {
+            outcome = "Decoder memory unavailable";
+            goto done;
+        }
+        furi_mutex_acquire(a->mutex, FuriWaitForever);
+        a->tx_advert_timestamp = timestamp;
+        a->tx_advert_width = mc_hop_bytes;
+        memcpy(a->tx_advert_name, name, sizeof(name));
+        a->tx_advert_ready = false;
+        furi_mutex_release(a->mutex);
+        uint8_t job = 2;
+        if(furi_message_queue_put(a->decode_jobs, &job, furi_ms_to_ticks(1000)) != FuriStatusOk) {
+            outcome = "Signer busy";
+            goto done;
+        }
+        uint32_t deadline = furi_get_tick() + furi_ms_to_ticks(5000);
+        for(;;) {
+            furi_mutex_acquire(a->mutex, FuriWaitForever);
+            bool ready = a->tx_advert_ready;
+            if(ready) length = a->tx_advert_length;
+            furi_mutex_release(a->mutex);
+            if(ready) break;
+            if(tx_cancelled(a) || (int32_t)(furi_get_tick() - deadline) >= 0) {
+                outcome = "Advert signing timeout";
+                goto done;
+            }
+        }
+        if(length) memcpy(packet, a->tx_advert_packet, length);
+    } else
+        length = composed ?
             lora_tx_message(
                 packet, mt, message, sequence, timestamp, node, flood, mc_hop_bytes, name) :
             lora_tx_packet(packet, action, sequence, timestamp, node, flood, mc_hop_bytes, name);
@@ -1034,7 +1149,7 @@ static void transmit_once(App* a) {
     sent = furi_hal_subghz_is_async_tx_complete();
     furi_hal_subghz_stop_async_tx();
     outcome = sent ? "Sent; listening (no ACK)" : "TX stopped / timed out";
-    a->tx_cooldown = furi_get_tick() + furi_ms_to_ticks(query ? 60000 : 5000);
+    a->tx_cooldown = furi_get_tick() + furi_ms_to_ticks(query || action == LoraTxMcAdvert ? 60000 : 5000);
 restore:
     /* Clear cached exception before RX restores its normal preset/frequency. */
     furi_hal_subghz_set_frequency(carrier);
@@ -1077,6 +1192,7 @@ done:
                 (unsigned long)timestamp,
                 outcome,
                 query ? "local query" :
+                action == LoraTxMcAdvert ? "flood advert" :
                 flood ? "flood test" :
                         "local test");
             storage_file_write(file, line, n);
@@ -1104,7 +1220,7 @@ static void try_decoder_alloc(App* a) {
         return;
     a->payload = malloc(sizeof(LoraPayload));
     a->decode_jobs = furi_message_queue_alloc(1, sizeof(uint8_t));
-    a->decode_worker = furi_thread_alloc_ex("LoRaDecode", 4096, decode_worker, a);
+    a->decode_worker = furi_thread_alloc_ex("LoRaDecode", 5120, decode_worker, a);
     furi_thread_set_priority(a->decode_worker, FuriThreadPriorityNormal);
     furi_thread_start(a->decode_worker);
     furi_mutex_acquire(a->mutex, FuriWaitForever);
@@ -1366,7 +1482,7 @@ static void draw(Canvas* canvas, void* context) {
                     h->crc_corrections);
             else
                 snprintf(text, sizeof(text), "%ddBm %uB tentative", h->rssi, h->payload_length);
-            if(h->packet_type == 16 || h->packet_type == 17 || h->packet_type == 33) {
+            if(h->packet_type == 16 || h->packet_type == 17 || h->packet_type == 18 || h->packet_type == 33) {
                 /* Show the preview in place of the generic confidence line. */
                 snprintf(text, sizeof(text), "%.22s", h->detail);
             }

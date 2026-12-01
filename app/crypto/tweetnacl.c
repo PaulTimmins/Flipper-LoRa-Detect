@@ -742,6 +742,48 @@ int crypto_sign(u8 *sm,u64 *smlen,const u8 *m,u64 n,const u8 *sk)
   return 0;
 }
 
+/* MeshCore persists the SHA-512 expanded Ed25519 private key rather than the
+ * original seed. Sign directly with that expanded key and its public key. */
+int lora_ed25519_sign_expanded(u8 sig[64],const u8 *m,u64 n,const u8 expanded[64],const u8 pk[32])
+{
+  u8 hash_input[64 + 53],r[64],h[64];
+  i64 x[64],i,j;
+  gf p[4];
+  if(n > sizeof(hash_input) - 64) return -1;
+  FOR(i,32) hash_input[i] = expanded[32+i];
+  FOR(i,n) hash_input[32+i] = m[i];
+  crypto_hash(r,hash_input,32+n);
+  reduce(r);
+  scalarbase(p,r);
+  pack(sig,p);
+  FOR(i,32) hash_input[i] = sig[i];
+  FOR(i,32) hash_input[32+i] = pk[i];
+  FOR(i,n) hash_input[64+i] = m[i];
+  crypto_hash(h,hash_input,64+n);
+  reduce(h);
+  FOR(i,64) x[i] = 0;
+  FOR(i,32) x[i] = (u64)r[i];
+  FOR(i,32) FOR(j,32) x[i+j] += h[i] * (u64)expanded[j];
+  modL(sig+32,x);
+  return 0;
+}
+
+/* Convert an Ed25519 public key's y coordinate to Curve25519 u, then use the
+ * existing X25519 scalar multiplication. Same mapping as MeshCore's ed25519
+ * key exchange. The caller authenticates the resulting shared secret by MAC. */
+int lora_ed25519_exchange(u8 secret[32],const u8 peer[32],const u8 expanded[64])
+{
+  gf y,numerator,denominator,u;
+  u8 montgomery[32];
+  unpack25519(y,peer);
+  A(numerator,y,gf1);
+  Z(denominator,gf1,y);
+  inv25519(denominator,denominator);
+  M(u,numerator,denominator);
+  pack25519(montgomery,u);
+  return crypto_scalarmult(secret,expanded,montgomery);
+}
+
 static int unpackneg(gf r[4],const u8 p[32])
 {
   gf t, chk, num, den, den2, den4, den6;

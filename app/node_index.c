@@ -115,3 +115,26 @@ bool lora_node_index_lookup(
     }
     return !at && found;
 }
+
+bool lora_node_index_lookup_key(
+    const LoraNodeIndexIo* io, const uint8_t* prefix, unsigned length, uint8_t key[32]) {
+    if(!valid_io(io) || !prefix || !key || (length != 1 && length != 2 && length != 3 && length != 32))
+        return false;
+    uint32_t size = io->size(io->context), at;
+    if(size < INDEX_BASE || size > INDEX_BASE + LORA_NODE_INDEX_MAX * RECORD_SIZE ||
+       !head(io, prefix[0], &at)) return false;
+    uint8_t entry[RECORD_SIZE], candidate[32];
+    bool found = false;
+    for(unsigned count = 0; at && count < CHAIN_LIMIT; ++count) {
+        if(!record(io, at, size, entry)) return false;
+        if(!memcmp(entry + 4, prefix, length)) {
+            if(found && memcmp(candidate, entry + 4, 32)) return false;
+            memcpy(candidate, entry + 4, 32);
+            found = true;
+        }
+        at = get32(entry);
+    }
+    if(at || !found) return false;
+    memcpy(key, candidate, 32);
+    return true;
+}

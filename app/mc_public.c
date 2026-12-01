@@ -77,6 +77,24 @@ static void sha256(const uint8_t* data, size_t len, uint8_t out[32]) {
     for(unsigned i = 0; i < 32; ++i)
         out[i] = h[i / 4] >> (24 - 8 * (i % 4));
 }
+void lora_mc_hmac_sha256(
+    const uint8_t key[32], const uint8_t* message, size_t length, uint8_t digest[32]) {
+    if(length > 255) {
+        memset(digest, 0, 32);
+        return;
+    }
+    uint8_t block[64 + 255], inner[32];
+    memset(block, 0x36, 64);
+    for(unsigned i = 0; i < 32; ++i) block[i] ^= key[i];
+    memcpy(block + 64, message, length);
+    sha256(block, 64 + length, inner);
+    memset(block, 0x5c, 64);
+    for(unsigned i = 0; i < 32; ++i) block[i] ^= key[i];
+    memcpy(block + 64, inner, 32);
+    sha256(block, 96, digest);
+    memset(block, 0, sizeof(block));
+    memset(inner, 0, sizeof(inner));
+}
 bool lora_mc_channel_init(LoraMcChannel* channel, const char* hashtag) {
     if(!channel || !hashtag || hashtag[0] != '#') return false;
     size_t len = strlen(hashtag);
