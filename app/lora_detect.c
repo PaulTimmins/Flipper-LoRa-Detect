@@ -86,6 +86,8 @@ typedef struct {
     char tx_advert_name[LORA_NAME_MAX + 1];
     size_t tx_advert_length;
     bool tx_advert_ready;
+    uint8_t ack_packets[4][8], ack_lengths[4];
+    uint8_t ack_head, ack_tail, ack_count;
     LoraMcChannel channel;
     LoraNodeCache node_cache;
     uint32_t next_tx, tx_cooldown;
@@ -140,6 +142,10 @@ static const char* tx_names[] = {
     "MT LongFast test",
     "MT local node query",
     "MT write message"};
+static const uint8_t tx_preset[] = {0x02, 0x0D, 0x03, 0x07, 0x08, 0x32, 0x0B, 0x06, 0x10,
+                                    0x0E, 0x11, 0x83, 0x12, 0x30, 0x13, 0,    0x14, 0,
+                                    0x18, 0x18, 0x1D, 0x91, 0x21, 0xB6, 0x22, 0x11, 0,
+                                    0,    0,    0x27, 0,    0,    0,    0,    0,    0};
 static const char* decode_names[] = {"Off", "Quick", "Thorough"};
 static const NotificationMessage packet_tone = {
     .type = NotificationMessageTypeSoundOn,
@@ -742,7 +748,7 @@ static bool decode_cancelled(void* context) {
     App* a = context;
     furi_mutex_acquire(a->mutex, FuriWaitForever);
     bool stop = a->model.stop || a->model.decode_mode == 0 || a->model.tx_pending ||
-                a->model.tx_busy;
+                a->model.tx_busy || a->ack_count;
     furi_mutex_release(a->mutex);
     return stop;
 }
@@ -879,7 +885,7 @@ static int32_t decode_worker(void* context) {
                 if((pulses++ & 31) == 0) {
                     furi_mutex_acquire(a->mutex, FuriWaitForever);
                     stop = a->model.stop || a->model.decode_mode == 0 || a->model.tx_pending ||
-                           a->model.tx_busy;
+                           a->model.tx_busy || a->ack_count;
                     a->model.decode_progress =
                         (phase * a->capture.count + i) * 100 / (passes * a->capture.count);
                     furi_mutex_release(a->mutex);
@@ -894,6 +900,10 @@ static int32_t decode_worker(void* context) {
             if(stop) break;
             lora_payload_end(a->payload);
             describe_addressed_private(a);
+            bool need_ack = false;
+            for(unsigned i = 0; i < a->capture.best_count; ++i)
+                need_ack |= a->capture.best[i].private_ack_len != 0;
+            if(need_ack) break;
             if(a->model.identity_ready &&
                (lora_decode_foreign_direct(
                     a->capture.best, a->capture.best_count, a->capture.signal_count,
@@ -919,6 +929,23 @@ static int32_t decode_worker(void* context) {
                 log_payload(a, result, rssi, timestamp);
             }
         furi_mutex_acquire(a->mutex, FuriWaitForever);
+        for(unsigned i = 0; i < a->capture.best_count; ++i) {
+            const LoraPayloadResult* result = &a->capture.best[i];
+            if(!result->private_ack_len || a->ack_count == COUNT_OF(a->ack_packets)) continue;
+            bool queued = false;
+            for(unsigned j = 0; j < a->ack_count; ++j) {
+                unsigned slot = (a->ack_head + j) % COUNT_OF(a->ack_packets);
+                if(!memcmp(a->ack_packets[slot] + 2, result->private_ack, 4)) queued = true;
+            }
+            if(queued) continue;
+            uint8_t* packet = a->ack_packets[a->ack_tail];
+            a->ack_lengths[a->ack_tail] = lora_mc_ack_packet(
+                packet, result->private_ack, result->private_ack_len,
+                a->model.mc_hop_bytes, (uint8_t)furi_hal_random_get());
+            if(!a->ack_lengths[a->ack_tail]) continue;
+            a->ack_tail = (a->ack_tail + 1) % COUNT_OF(a->ack_packets);
+            ++a->ack_count;
+        }
         for(unsigned i = 0; i < a->model.count; ++i) {
             Heard* h = &a->model.heard[i];
             if(h->generation == a->capture.generation && h->payload_state == 1)
@@ -1125,11 +1152,7 @@ static void transmit_once(App* a) {
     }
     a->next_tx = next;
     if(tx_cancelled(a)) goto done;
-    static const uint8_t preset[] = {0x02, 0x0D, 0x03, 0x07, 0x08, 0x32, 0x0B, 0x06, 0x10,
-                                     0x0E, 0x11, 0x83, 0x12, 0x30, 0x13, 0,    0x14, 0,
-                                     0x18, 0x18, 0x1D, 0x91, 0x21, 0xB6, 0x22, 0x11, 0,
-                                     0,    0,    0x27, 0,    0,    0,    0,    0,    0};
-    furi_hal_subghz_load_custom_preset(preset);
+    furi_hal_subghz_load_custom_preset(tx_preset);
     if(!tx_frequency(carrier)) {
         outcome = "Region blocks TX";
         goto done;
@@ -1211,6 +1234,78 @@ done:
     if(sent) save_settings(a);
 }
 
+/* A private text ACK has no ciphertext. Build it only after the message MAC
+ * matched, then use the same bounded OOK path as manual MeshCore transmission. */
+static void transmit_auto_ack(App* a) {
+    if(a->capture.capturing) {
+        a->capture.capturing = false;
+        cancel_pending(a);
+        furi_mutex_acquire(a->mutex, FuriWaitForever);
+        a->capture.busy = false;
+        furi_mutex_release(a->mutex);
+    }
+    for(;;) {
+        furi_mutex_acquire(a->mutex, FuriWaitForever);
+        bool busy = a->capture.busy;
+        furi_mutex_release(a->mutex);
+        if(!busy || tx_cancelled(a)) break;
+    }
+    uint8_t packet[8], length = 0;
+    furi_mutex_acquire(a->mutex, FuriWaitForever);
+    if(a->ack_count) {
+        length = a->ack_lengths[a->ack_head];
+        memcpy(packet, a->ack_packets[a->ack_head], length);
+        a->ack_head = (a->ack_head + 1) % COUNT_OF(a->ack_packets);
+        --a->ack_count;
+    }
+    a->model.tx_busy = true;
+    furi_mutex_release(a->mutex);
+    bool sent = false;
+    if(length && !tx_cancelled(a)) {
+        a->tx_wave = (LoraTxWave){
+            .first = (uint8_t*)a->capture.data,
+            .first_size = sizeof(a->capture.data),
+            .second = (uint8_t*)a->payload,
+            .second_size = a->payload ? sizeof(*a->payload) : 0,
+            .cancelled = tx_cancelled,
+            .context = a};
+        if(lora_tx_waveform(&a->tx_wave, packet, length, false)) {
+            furi_hal_subghz_load_custom_preset(tx_preset);
+            if(tx_frequency(910483750U)) {
+                if(furi_hal_subghz_start_async_tx(tx_next, a)) {
+                    uint32_t started = furi_get_tick();
+                    while(!furi_hal_subghz_is_async_tx_complete() && !tx_cancelled(a) &&
+                          furi_get_tick() - started < furi_ms_to_ticks(2000)) {
+                    }
+                    sent = furi_hal_subghz_is_async_tx_complete();
+                    furi_hal_subghz_stop_async_tx();
+                }
+                furi_hal_subghz_set_frequency(910483750U);
+            }
+        }
+    }
+    furi_mutex_acquire(a->mutex, FuriWaitForever);
+    a->model.tx_busy = false;
+    a->profile = 0;
+    a->model.requested = 0;
+    a->model.survey = false;
+    bool logging = a->model.logging;
+    furi_mutex_release(a->mutex);
+    tune(a);
+    if(logging) {
+        File* file = storage_file_alloc(a->storage);
+        if(file && storage_file_open(
+                       file, EXT_PATH("apps_data/lora_detect/LoRa Logs.txt"),
+                       FSAM_WRITE, FSOM_OPEN_APPEND)) {
+            const char* line = sent ? "TX MeshCore private ACK: sent\n\n" :
+                                      "TX MeshCore private ACK: failed\n\n";
+            storage_file_write(file, line, strlen(line));
+            storage_file_close(file);
+        }
+        if(file) storage_file_free(file);
+    }
+}
+
 /* Called only by RX, before processing captures or TX. Allocate after core
  * services have started; retry when USB/loader temporary allocations disappear.
  * Reserve 12 KB for the decoder thread plus GUI, storage and TX allocations. */
@@ -1249,11 +1344,18 @@ static int32_t worker(void* context) {
         bool stop = a->model.stop, survey = a->model.survey, decode = a->model.decode_mode != 0;
         unsigned requested = a->model.requested;
         bool tx = a->model.tx_pending;
+        bool ack = a->ack_count != 0;
         furi_mutex_release(a->mutex);
         if(stop) break;
         if(!a->payload && furi_get_tick() - memory_check >= furi_ms_to_ticks(1000)) {
             memory_check = furi_get_tick();
             try_decoder_alloc(a);
+        }
+        if(ack) {
+            subghz_devices_stop_async_rx(a->radio);
+            transmit_auto_ack(a);
+            hop = furi_get_tick();
+            continue;
         }
         if(tx) {
             subghz_devices_stop_async_rx(a->radio);

@@ -59,6 +59,18 @@ int private_text(const unsigned char* packet, unsigned length,
     if(ok) memcpy(text, result.text, sizeof(result.text));
     return ok;
 }
+int private_ack(const unsigned char* packet, unsigned length,
+                const LoraIdentity* identity, const unsigned char* peer,
+                unsigned char ack[6]) {
+    LoraPayloadResult result = {0};
+    result.status = LoraPayloadCrcOk;
+    result.payload_complete = true;
+    result.length = length;
+    memcpy(result.data, packet, length);
+    if(!lora_mc_private_describe(&result, identity, peer)) return 0;
+    memcpy(ack, result.private_ack, result.private_ack_len);
+    return result.private_ack_len;
+}
 ''')
     so = tmp / "private.so"
     subprocess.run([
@@ -155,6 +167,17 @@ int private_text(const unsigned char* packet, unsigned length,
     assert lib.private_text((C.c_uint8 * len(packet)).from_buffer_copy(packet), len(packet),
                             C.byref(identity), (C.c_uint8 * 32).from_buffer_copy(peer_public), text)
     assert text.value == b"Hello privately"
+    ack = (C.c_uint8 * 6)()
+    ack_len = lib.private_ack((C.c_uint8 * len(packet)).from_buffer_copy(packet), len(packet),
+                              C.byref(identity), (C.c_uint8 * 32).from_buffer_copy(peer_public), ack)
+    expected_ack = hashlib.sha256(plain[:5 + len(b"Hello privately")] + peer_public).digest()[:4]
+    assert ack_len == 6 and bytes(ack[:4]) == expected_ack and ack[4] == 0
+    ack_packet = (C.c_uint8 * 8)()
+    lib.lora_mc_ack_packet.restype = C.c_size_t
+    assert lib.lora_mc_ack_packet(ack_packet, ack, ack_len, 2, 0x5A) == 8
+    assert bytes(ack_packet) == b"\x0d\x40" + expected_ack + b"\x00\x5a"
+    ack_wave = Wave(first, second, len(first), len(second))
+    assert lib.lora_tx_waveform(C.byref(ack_wave), ack_packet, 8, False)
     tampered = bytearray(packet)
     tampered[-1] ^= 1
     assert not lib.private_text((C.c_uint8 * len(packet)).from_buffer_copy(tampered), len(packet),

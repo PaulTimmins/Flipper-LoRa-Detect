@@ -143,5 +143,10 @@ The first 6 KB decoder-stack build later exhausted heap under live reception.
 The final build uses a 5 KB decoder stack and four retained results per capture;
 after a live completed decode, `top` showed LoRaDecode and LoRaRx running, about
 6.7 KB free heap, and 2.3 KB minimum unused decoder stack. A full queue now
-skips the decode job rather than asserting. Live inbound private decryption and
-remote delivery acknowledgment were not demonstrated.
+skips the decode job rather than asserting. A first live private text packet was
+CRC-valid but shown as encrypted because its sender's full-key advert arrived
+41 seconds later. Independent replay with the now-cached key authenticated and
+decrypted that packet as `Test!`. The ACK-enabled build starts on official 1.5.1
+with about 5.2 KB free heap and 2.5 KB unused decoder stack before new traffic.
+Live private decryption and remote delivery acknowledgment still need a second
+message after the sender-key cache is populated.

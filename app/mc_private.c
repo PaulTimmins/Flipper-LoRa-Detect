@@ -6,6 +6,7 @@
 
 extern void lora_mc_hmac_sha256(
     const uint8_t key[32], const uint8_t* message, size_t length, uint8_t digest[32]);
+extern void lora_mc_sha256(const uint8_t* message, size_t length, uint8_t digest[32]);
 
 size_t lora_mc_advert_packet(
     uint8_t out[128], const LoraIdentity* identity, const char* name,
@@ -26,6 +27,18 @@ size_t lora_mc_advert_packet(
         return 0;
     memcpy(out + 102, message + 36, name_len + 1);
     return 103 + name_len;
+}
+
+size_t lora_mc_ack_packet(
+    uint8_t out[8], const uint8_t hash[6], uint8_t hash_length,
+    uint8_t hop_width, uint8_t discriminator) {
+    if(!out || !hash || (hash_length != 4 && hash_length != 6) ||
+       hop_width < 1 || hop_width > 3) return 0;
+    out[0] = 0x0d; /* ACK, flood route, v1. */
+    out[1] = (hop_width - 1) << 6;
+    memcpy(out + 2, hash, hash_length);
+    if(hash_length == 6) out[7] = discriminator;
+    return hash_length + 2;
 }
 
 bool lora_mc_private_describe(
@@ -55,7 +68,7 @@ bool lora_mc_private_describe(
         ++at;
     }
     if(!peer || r->length - at < 18 || (r->length - at - 2) % 16) return false;
-    uint8_t secret[32], digest[32], plain[240];
+    uint8_t secret[32], digest[32], plain[255];
     if(lora_ed25519_exchange(secret, peer, identity->mc_private)) return false;
     const uint8_t* cipher = r->data + at + 2;
     size_t cipher_len = r->length - at - 2;
@@ -71,14 +84,36 @@ bool lora_mc_private_describe(
         unsigned text_type = plain[4] >> 2;
         unsigned skip = text_type == 2 ? 9 : 5;
         if((text_type == 0 || text_type == 2) && cipher_len > skip) {
-            size_t n = 0;
-            while(skip + n < cipher_len && plain[skip + n] && n < sizeof(r->text) - 1) {
-                uint8_t c = plain[skip + n];
-                r->text[n++] = c >= 32 && c != 127 ? c : ' ';
+            size_t raw_len = 0;
+            while(skip + raw_len < cipher_len && plain[skip + raw_len]) ++raw_len;
+            size_t shown = raw_len < sizeof(r->text) - 1 ? raw_len : sizeof(r->text) - 1;
+            for(size_t i = 0; i < shown; ++i) {
+                uint8_t c = plain[skip + i];
+                r->text[i] = c >= 32 && c != 127 ? c : ' ';
             }
-            r->text[n] = 0;
+            r->text[shown] = 0;
             snprintf(r->detail, sizeof(r->detail), "Private: %.38s", r->text);
             r->packet_type = 18;
+            if(skip + raw_len < cipher_len) {
+                /* MeshCore ACK = SHA256(timestamp, flags, text, key)[:4].
+                 * Plain messages add an extended-attempt byte and a random
+                 * packet discriminator; signed text uses a four-byte ACK. */
+                uint8_t input[255 + 32], hash[32];
+                unsigned prefix = text_type == 2 ? 9 : 5;
+                memcpy(input, plain, prefix + raw_len);
+                memcpy(input + prefix + raw_len,
+                       text_type == 2 ? identity->mc_public : peer, 32);
+                lora_mc_sha256(input, prefix + raw_len + 32, hash);
+                memcpy(r->private_ack, hash, 4);
+                if(text_type == 0) {
+                    r->private_ack[4] = skip + raw_len + 1 < cipher_len ?
+                                             plain[skip + raw_len + 1] :
+                                             0;
+                    r->private_ack_len = 6;
+                } else
+                    r->private_ack_len = 4;
+                memset(input, 0, sizeof(input));
+            }
         } else
             snprintf(r->detail, sizeof(r->detail), "Private text type %u", text_type);
     } else if(type == 0 && cipher_len >= 5)

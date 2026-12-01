@@ -7,6 +7,9 @@
 size_t lora_mc_advert_packet(
     uint8_t out[128], const LoraIdentity* identity, const char* name,
     uint32_t timestamp, uint8_t hop_width);
+size_t lora_mc_ack_packet(
+    uint8_t out[8], const uint8_t hash[6], uint8_t hash_length,
+    uint8_t hop_width, uint8_t discriminator);
 
 /* Authenticates and describes a private packet addressed to this identity.
  * For ordinary direct packets the caller supplies a known sender public key;

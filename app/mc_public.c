@@ -77,6 +77,9 @@ static void sha256(const uint8_t* data, size_t len, uint8_t out[32]) {
     for(unsigned i = 0; i < 32; ++i)
         out[i] = h[i / 4] >> (24 - 8 * (i % 4));
 }
+void lora_mc_sha256(const uint8_t* data, size_t length, uint8_t digest[32]) {
+    sha256(data, length, digest);
+}
 void lora_mc_hmac_sha256(
     const uint8_t key[32], const uint8_t* message, size_t length, uint8_t digest[32]) {
     if(length > 255) {

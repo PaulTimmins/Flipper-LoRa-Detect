@@ -279,10 +279,12 @@ Meshtastic node-database collision-resolution mechanism.
 
 Public chat still uses the standard **shared channel keys**. MC Public packets
 carry no sender public key; MT's 32-bit node number is separate from its keypair.
-The saved MeshCore key now signs a GPS-free flood advert and decrypts addressed
-MeshCore private packets when the sender key is available. Inbound messages are
-receive-only for now: the app does not emit MeshCore ACKs or reply paths, so a
-sender may report an unacknowledged delivery. It does not advertise MT PKI
+The saved MeshCore key signs a GPS-free flood advert and decrypts addressed
+MeshCore private packets when the sender key is available. After authenticating
+ordinary or signed private text, the app automatically sends a MeshCore receipt
+ACK with a flood route. It does not yet send the encrypted path return that
+MeshCore normally attaches to an ACK for flood messages, so this does not teach
+the sender a direct route back to the Flipper. It does not advertise MT PKI
 support. A displayed Public sender name is not authenticated.
 
 `identity.bin` contains private keys and is bound to the Flipper hardware UID.

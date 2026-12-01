@@ -42,6 +42,7 @@ first launch and preserves valid existing MT node IDs. Keys remain stable when
 you rename the device. MeshCore Public uses the saved name; Meshtastic announces
 it through the local NodeInfo query. The shared public-channel keys do not change.
 The MC flood advert is signed without a GPS field. Addressed MC private packets
-can be decrypted when a full sender key is in `nodes.idx`; delivery ACKs and
-reply paths are not implemented. `identity.bin`
+can be decrypted when a full sender key is in `nodes.idx`. Authenticated private
+text gets an automatic flood ACK; an encrypted return path is not yet sent.
+`identity.bin`
 contains private keys: keep backups private and never include it in a release.
