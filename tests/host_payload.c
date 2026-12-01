@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 static LoraPayload payload;
+static int16_t advert_metrics[264][16];
 static LoraPayloadResult best[32];
 static unsigned result_count, edge_starts, correlation_starts;
 static void decoded(const LoraPayloadResult* r, void* ctx) {
@@ -45,6 +46,7 @@ int main(int argc, char** argv) {
     if(!f) return 2;
     LoraDetector d;
     lora_payload_init(&payload, decoded, NULL);
+    payload.advert_metrics = advert_metrics;
     lora_detector_init(&d, bw, detected, NULL);
     char* line = NULL;
     size_t size = 0;
@@ -52,6 +54,7 @@ int main(int argc, char** argv) {
     for(unsigned phase = 0; phase < 5; ++phase) {
         rewind(f);
         lora_payload_init(&payload, decoded, NULL);
+        payload.advert_metrics = advert_metrics;
         payload.phase_bias = phases[phase] * 62500.0f / bw;
         lora_detector_init(&d, bw, detected, NULL);
         while(getline(&line, &size, f) >= 0) {

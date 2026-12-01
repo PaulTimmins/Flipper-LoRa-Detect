@@ -111,7 +111,7 @@ experiments that led to the integrated implementation.
 | PHY | SF7 / BW62.5 kHz | SF11 / BW250 kHz |
 | Requested CC1101 carrier | 910.483750 MHz | 906.875 MHz |
 | Synthesized chirp offset | +10 to +72.5 kHz | −125 to +125 kHz |
-| Packed sample interval | 1 µs | 2 µs |
+| Packed sample interval | 1 µs for short packets; 2 µs for packets of at least 48 bytes | 4 µs |
 | Preamble | 32 symbols | 16 symbols |
 
 For MeshCore, the first upper sideband lands on the desired channel. There is
@@ -121,11 +121,13 @@ programmed value as 910.483612 MHz.
 
 For LongFast, a wide chirp shifted entirely above the carrier demanded too many
 edges for reliable playback. **Centering the chirp around zero reduces the
-maximum switching frequency**, and 2 µs samples reduce memory use. Because the
+maximum switching frequency**, and 4 µs samples reduce memory use. Because the
 OOK waveform is real rather than complex IQ, it also emits the conjugate chirp;
 the desired component can still be recovered by coherent LoRa demodulation.
-This arrangement produced CRC-valid LongFast packets in SDR recordings and a
-native-node rebroadcast. It is not equivalent to a spectrally clean LoRa modem.
+The earlier 2 µs waveform produced CRC-valid LongFast packets in SDR recordings
+and a native-node rebroadcast. The 4 µs waveform passes independent IQ and PHY
+CRC checks but still needs a fresh over-the-air test. It is not equivalent to a
+spectrally clean LoRa modem.
 
 ### How we checked that it was real
 
@@ -354,11 +356,9 @@ Decoding/chat settings still apply; enable decoding and MT LongFast chat for MT 
 The receive capture remains bounded, so dense simultaneous responses can be missed.
 
 The transmit worker cancels decoding before borrowing its memory. It precomputes a
-packed waveform, sends it via timer/DMA, then restores RX before logging. MC messages use 1 us
-samples; the longer MC advert also uses 2 us samples. MT uses a centered -125–125 kHz chirp at 2 us sampling to reduce the
-pulse rate enough for the stock DMA refill path. Its conjugate chirp is also emitted. Longer MT packets temporarily allocate a
-2 KB waveform extension, released before returning to RX; insufficient headroom
-rejects the send rather than disabling decoding. TX completion means the burst ended,
+packed waveform, sends it via timer/DMA, then restores RX before logging. Short MC messages use 1 µs
+samples; MC packets of at least 48 bytes use 2 µs samples, and MT packets use 4 µs samples. MT uses a centered -125–125 kHz chirp to reduce the
+pulse rate enough for the stock DMA refill path. Its conjugate chirp is also emitted. The reduced sample count lets the waveform fit in the shared capture and decoder workspaces without an extra allocation. TX completion means the burst ended,
 not that a remote node acknowledged it. Nominal PA is fixed at -10 dBm as in the bench
 experiment; useful sideband power is lower. The scoped US-region exception and
 immediate restoration follow the bench implementation; no region file is changed.

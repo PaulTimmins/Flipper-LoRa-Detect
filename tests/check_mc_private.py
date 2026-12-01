@@ -123,8 +123,8 @@ int plain_ack_hash(const unsigned char* packet, unsigned length, unsigned char h
     assert advert[102:] == b"\x81Flipper"
     signing.public_key().verify(advert[38:102], advert[2:38] + advert[102:])
     assert advert[34:38] == struct.pack("<I", 1791754245)
-    # Slightly less than the current decoder object, leaving a safety margin.
-    first, second = (C.c_uint8 * 16384)(), (C.c_uint8 * 24000)()
+    # Match the Flipper's shared capture and decoder workspaces.
+    first, second = (C.c_uint8 * 12288)(), (C.c_uint8 * 16880)()
     wave = Wave(first, second, len(first), len(second), 0, 0, 0, None, None, None, 0)
     lib.lora_tx_waveform.restype = C.c_bool
     assert lib.lora_tx_waveform(C.byref(wave), output, length, False)

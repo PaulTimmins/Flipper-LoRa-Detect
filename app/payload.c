@@ -489,6 +489,7 @@ bool lora_payload_describe(LoraPayloadResult* r) {
  * remain explicitly tentative. Never promote combined data to CRC-checked. */
 static void combine_advert(LoraPayload* p) {
     LoraPayloadResult* r = &p->result;
+    if(!p->advert_metrics) return;
     if(r->length < 103 || (r->data[0] >> 6) != 0 || ((r->data[0] >> 2) & 15) != 4) return;
     unsigned offset = 0;
     if(p->advert_copies && p->advert_copies < 16 && r->length >= p->advert_length + 2 &&
@@ -509,7 +510,7 @@ static void combine_advert(LoraPayload* p) {
         if(offset + 101 > r->length || r->length - offset > 132) return;
         p->advert_length = r->length - offset;
         p->advert_copies = 0;
-        memset(p->advert_metrics, 0, sizeof(p->advert_metrics));
+        memset(p->advert_metrics, 0, sizeof(int16_t[264][16]));
         memcpy(p->advert_body, r->data + offset, p->advert_length);
     }
     unsigned whitening = 255;

@@ -34,11 +34,10 @@ with tempfile.TemporaryDirectory() as tmp:
                 expected=message if message is not None else b'Flipper TEST 17'
                 assert plain==b'\x08\x01\x12'+bytes([len(expected)])+expected
             else:assert plain==b'\x08\x04\x12\x1c\x0a\x09!f11f1234\x12\x07Flipper\x1a\x041234\x48\x01\x18\x01' and data[12]==0
-        a=(C.c_uint8*16384)();b=(C.c_uint8*26752)();w=Wave(a,b,len(a),len(b))
-        extra=(C.c_uint8*2048)()
-        if action>=2 and n>48:w.extra=extra;w.extra_size=len(extra)
-        assert lib.lora_tx_waveform(C.byref(w),out,n,action>=2)
-        packed=bytes(a)+bytes(b)+(bytes(extra) if w.extra_size else b'')
+        # Match the Flipper's shared capture and decoder workspaces exactly.
+        a=(C.c_uint8*12288)();b=(C.c_uint8*16880)();w=Wave(a,b,len(a),len(b))
+        assert lib.lora_tx_waveform(C.byref(w),out,n,action>=2),(action,n,w.quantum,w.samples)
+        packed=bytes(a)+bytes(b)
         levels=np.repeat(np.unpackbits(np.frombuffer(packed,dtype=np.uint8),bitorder='little')[:w.samples],w.quantum).astype(float)
         sf,bw,pre=(11,250000,16) if action>=2 else (7,62500,32)
         chips=1<<sf;period=chips*1000000//bw

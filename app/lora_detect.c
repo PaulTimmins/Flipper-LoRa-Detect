@@ -26,8 +26,8 @@
 #include <toolbox/saved_struct.h>
 
 #define HISTORY       8
-#define STREAM_BYTES  8192
-#define CAPTURE_WORDS 8192
+#define STREAM_BYTES  6144
+#define CAPTURE_WORDS 6144
 #define PRE_WORDS     256
 
 typedef struct {
@@ -78,6 +78,7 @@ typedef struct {
     const SubGhzDevice* radio;
     LoraDetector detector;
     LoraPayload* payload;
+    int16_t (*advert_metrics)[16];
     Model model, draw_model;
     unsigned profile;
     LoraTxWave tx_wave;
@@ -1045,6 +1046,7 @@ static int32_t decode_worker(void* context) {
         unsigned passes = a->capture.decode_mode == 2 ? COUNT_OF(phases) : 1;
         for(unsigned phase = 0; phase < passes; ++phase) {
             lora_payload_init(a->payload, payload_decoded, a);
+            a->payload->advert_metrics = a->advert_metrics;
             a->payload->channel_mac = decode_channel_mac;
             a->payload->phase_bias = phases[phase] * 1000000.0f / a->capture.bandwidth;
             a->payload->cancelled = decode_cancelled;
@@ -1229,7 +1231,6 @@ static void transmit_once(App* a) {
     furi_mutex_release(a->mutex);
     const char* outcome = "Cancelled";
     bool sent = false;
-    uint8_t* tx_extra = NULL;
     uint32_t sequence = a->next_tx,
              timestamp = (uint32_t)((int64_t)furi_hal_rtc_get_timestamp() + a->utc_offset);
     bool mt = action == LoraTxMtText || action == LoraTxMtQuery || action == LoraTxMtCompose;
@@ -1308,17 +1309,6 @@ static void transmit_once(App* a) {
             lora_tx_message(
                 packet, mt, message, sequence, timestamp, node, flood, mc_hop_bytes, name) :
             lora_tx_packet(packet, action, sequence, timestamp, node, flood, mc_hop_bytes, name);
-    /* Only longer MT packets need more than the shared 16 KB + decoder area.
-     * This transient extension is freed before RX/logging resumes. */
-    if(mt && length > 48) {
-        if(memmgr_get_free_heap() < 2048 + 3072 || memmgr_heap_get_max_free_block() < 2048) {
-            outcome = "TX memory unavailable";
-            goto done;
-        }
-        tx_extra = malloc(2048);
-        a->tx_wave.extra = tx_extra;
-        a->tx_wave.extra_size = 2048;
-    }
     if(!length || !lora_tx_waveform(&a->tx_wave, packet, length, mt)) {
         outcome = "Waveform failed / cancelled";
         goto done;
@@ -1358,9 +1348,6 @@ restore:
     /* Clear cached exception before RX restores its normal preset/frequency. */
     furi_hal_subghz_set_frequency(carrier);
 done:
-    free(tx_extra);
-    a->tx_wave.extra = NULL;
-    a->tx_wave.extra_size = 0;
     furi_mutex_acquire(a->mutex, FuriWaitForever);
     a->model.tx_pending = a->model.tx_busy = false;
     a->model.tx_sequence = sequence;
@@ -1507,14 +1494,19 @@ static void transmit_auto_ack(App* a) {
 
 /* Called only by RX, before processing captures or TX. Allocate after core
  * services have started; retry when USB/loader temporary allocations disappear.
- * Reserve 12 KB for the decoder thread plus GUI, storage and TX allocations. */
+ * Keep 8 KB for the decoder thread, GUI, storage and TX allocations. The
+ * advert combining scratch is optional when launcher/RPC services use RAM. */
 static void try_decoder_alloc(App* a) {
-    if(a->payload || memmgr_get_free_heap() < sizeof(LoraPayload) + 12288 ||
+    if(a->payload || memmgr_get_free_heap() < sizeof(LoraPayload) + 8192 ||
        memmgr_heap_get_max_free_block() < sizeof(LoraPayload))
         return;
     a->payload = malloc(sizeof(LoraPayload));
+    memset(a->payload, 0, sizeof(*a->payload));
     a->decode_jobs = furi_message_queue_alloc(1, sizeof(uint8_t));
     a->decode_worker = furi_thread_alloc_ex("LoRaDecode", 5120, decode_worker, a);
+    if(memmgr_get_free_heap() > sizeof(int16_t[264][16]) + 4096 &&
+       memmgr_heap_get_max_free_block() >= sizeof(int16_t[264][16]))
+        a->advert_metrics = malloc(sizeof(int16_t[264][16]));
     furi_thread_set_priority(a->decode_worker, FuriThreadPriorityNormal);
     furi_thread_start(a->decode_worker);
     furi_mutex_acquire(a->mutex, FuriWaitForever);
@@ -2153,6 +2145,7 @@ int32_t lora_detect_app(void* context) {
     furi_stream_buffer_free(a->stream);
     furi_message_queue_free(a->input);
     furi_mutex_free(a->mutex);
+    free(a->advert_metrics);
     free(a->payload);
     free(a);
     return 0;

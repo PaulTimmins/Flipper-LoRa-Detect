@@ -56,7 +56,9 @@ typedef struct {
     float llr[8][11];
     uint8_t nibbles[LORA_PAYLOAD_NIBBLES];
     int8_t metrics[LORA_PAYLOAD_METRICS][16];
-    int16_t advert_metrics[264][16];
+    /* Optional 8 KB scratch for combining damaged copies of a long advert.
+     * Core CRC/private decoding works when memory pressure leaves this NULL. */
+    int16_t (*advert_metrics)[16];
     uint8_t advert_body[132];
     unsigned advert_length, advert_copies;
     uint64_t advert_time;

@@ -66,7 +66,7 @@ static void block(Encoder* e, const uint8_t* n, unsigned bits, unsigned cr, bool
 }
 bool lora_tx_waveform(LoraTxWave* w, const uint8_t* packet, size_t length, bool mt) {
     w->samples = w->position = 0;
-    w->quantum = mt || length > 64 ? 2 : 1;
+    w->quantum = mt ? 4 : (length >= 48 ? 2 : 1);
     if(length < 2 || length > 128 || !w->first) return false;
     Encoder e = {
         .wave = w,
