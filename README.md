@@ -375,6 +375,11 @@ with hop limit reduced from 3 to 2, confirming native-node acceptance. Private I
 
 The traffic view shows an advert name when recoverable, a traffic type such as advert,
 ACK, channel message or path, and the received RSSI. Public-channel chat appears when the corresponding decoding option is enabled.
+MeshCore Path packets show the visible outer hop hashes (`via CEAC>F883`) in
+hop order; longer routes use both display lines and show a remaining-hop count
+when needed. The phone log's Route field carries the same hashes. The returned
+path inside the packet is encrypted, so an unmatched Path packet does not
+reveal that inner route or a node name.
 `CRC OK` means the packet checksum passed; advert signatures are **not** checked on the
 Flipper. `UNVERIFIED` and a `?` mean damaged/tentative data: names and types may be wrong.
 Close repeats with similar identity and timestamp bytes are soft-combined to improve

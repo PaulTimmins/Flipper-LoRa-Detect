@@ -73,6 +73,35 @@ static void prepare_crc_recovery(LoraPayload* p, const unsigned* errors, unsigne
 
 int main(void) {
     LoraPayloadResult r = {0};
+    r.length = r.decoded_bytes = 26;
+    r.data[0] = 0x21; /* PATH, flood route. */
+    r.data[1] = 0x42; /* Two hops, two bytes per hash. */
+    r.data[2] = 0xCE;
+    r.data[3] = 0xAC;
+    r.data[4] = 0xF8;
+    r.data[5] = 0x83;
+    r.data[6] = 0x3F;
+    r.data[7] = 0xFD;
+    assert(lora_payload_describe(&r) && r.packet_type == 8);
+    assert(!strcmp(r.detail, "via CEAC>F883") && !strcmp(r.route_hint, r.detail));
+    assert(!r.name[0] && r.hops == 2);
+    r.data[1] = 0x40; /* Encrypted returned route; no visible outer hops. */
+    r.data[2] = 0x3F;
+    r.data[3] = 0xFD;
+    assert(lora_payload_describe(&r) && !strcmp(r.detail, "0 hops 3F<-FD"));
+    assert(!strcmp(r.route_hint, r.detail));
+    r.data[1] = 0xC1; /* Reserved four-byte hash width. */
+    assert(!lora_payload_describe(&r) && r.packet_type == -1 && !r.route_hint[0]);
+    memset(&r, 0, sizeof(r));
+    r.length = r.decoded_bytes = 30;
+    r.data[0] = 0x20; /* Transport flood adds four codes before path length. */
+    r.data[5] = 0x83; /* Three hops, three-byte hashes. */
+    uint8_t path3[] = {0x01, 0x02, 0x03, 0xAA, 0xBB, 0xCC, 0x10, 0x20, 0x30};
+    memcpy(r.data + 6, path3, sizeof(path3));
+    assert(lora_payload_describe(&r) && r.packet_type == 8 && r.hops == 3);
+    assert(!strcmp(r.detail, "via 010203>AABBCC>102030"));
+    assert(!strcmp(r.route_hint, "via 010203>AABBCC>102030"));
+    memset(&r, 0, sizeof(r));
     r.length = 111;
     r.data[0] = 0x11;
     r.data[102] = 0x82;

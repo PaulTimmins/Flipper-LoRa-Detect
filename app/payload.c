@@ -354,22 +354,75 @@ static uint8_t meshcore_prefix_score(const LoraPayload* p) {
     return score;
 }
 
+/* The returned route in a PATH payload is encrypted. Its outer routing hashes
+ * are still visible; keep hop boundaries when showing their 1–3 byte values. */
+static void format_outer_path(
+    char* out, size_t capacity, const uint8_t* hashes, unsigned hops, unsigned width) {
+    if(!capacity) return;
+    if(!hops) {
+        snprintf(out, capacity, "0 outer hops");
+        return;
+    }
+    static const char hex[] = "0123456789ABCDEF";
+    size_t used = 4;
+    if(capacity <= used) {
+        out[0] = 0;
+        return;
+    }
+    memcpy(out, "via ", used);
+    unsigned shown = 0;
+    for(unsigned i = 0; i < hops; ++i) {
+        size_t segment = (shown ? 1 : 0) + 2 * width;
+        /* Reserve space for the remaining-hop count and the terminator. */
+        size_t reserve = i + 1 < hops ? 4 : 0;
+        if(used + segment + reserve >= capacity) break;
+        if(shown) out[used++] = '>';
+        for(unsigned j = 0; j < width; ++j) {
+            uint8_t b = hashes[i * width + j];
+            out[used++] = hex[b >> 4];
+            out[used++] = hex[b & 15];
+        }
+        ++shown;
+    }
+    if(shown < hops)
+        snprintf(out + used, capacity - used, " +%u", hops - shown);
+    else
+        out[used] = 0;
+}
+
 static bool describe_payload(LoraPayloadResult* r) {
     r->packet_type = -1;
     r->name[0] = 0;
     r->detail[0] = 0;
+    r->route_hint[0] = 0;
     if(r->meshtastic) return lora_mt_describe(r, false);
     if(r->length < 2 || (r->data[0] >> 6) != 0) return false;
     unsigned route = r->data[0] & 3;
     unsigned offset = (route == 0 || route == 3) ? 5 : 1;
     if(offset >= r->length) return false;
     unsigned path = r->data[offset++];
-    unsigned bytes = (path & 63) * ((path >> 6) + 1);
+    unsigned width = (path >> 6) + 1;
+    unsigned bytes = (path & 63) * width;
     if(bytes > r->length - offset) return false;
+    const uint8_t* hashes = r->data + offset;
     offset += bytes;
-    r->packet_type = (r->data[0] >> 2) & 15;
+    unsigned type = (r->data[0] >> 2) & 15;
+    if(type == 8 && (width > 3 || bytes > 64 || r->length - offset < 4)) return false;
+    r->packet_type = type;
     r->hops = path & 63;
-    if(r->packet_type == 11) {
+    if(r->packet_type == 8) {
+        format_outer_path(r->route_hint, sizeof(r->route_hint), hashes, r->hops, width);
+        /* Keep the compact display path within two lines, split at a hop. */
+        format_outer_path(r->detail, 39, hashes, r->hops, width);
+        if(!r->hops) {
+            snprintf(
+                r->detail, sizeof(r->detail), "0 hops %02X<-%02X", r->data[offset],
+                r->data[offset + 1]);
+            snprintf(
+                r->route_hint, sizeof(r->route_hint), "0 hops %02X<-%02X", r->data[offset],
+                r->data[offset + 1]);
+        }
+    } else if(r->packet_type == 11) {
         unsigned len = r->length - offset;
         if(len >= 6 && (r->data[offset] & 0xf0) == 0x80) {
             r->packet_type = 12;

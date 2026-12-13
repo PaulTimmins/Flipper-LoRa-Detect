@@ -561,3 +561,12 @@ requests expose the full sender public key, allowing an exact cache lookup.
 For a two- or three-byte path, the first hop prefix can produce a tentative
 repeater name in the phone log's Route field. No cached node identity reveals
 the encrypted request subtype, and none is inferred.
+
+`PAYLOAD_TYPE_PATH` has two distinct paths: visible outer routing hashes in
+the packet header and an encrypted returned path in its payload. The traffic
+view shows the validated outer 1-, 2-, or 3-byte hashes as `via AABB>CCDD`
+instead of asking for a node name. Long outer paths occupy two display lines
+and end with `+N` if the remaining hops do not fit. Zero-hop packets show the
+visible destination/source one-byte hashes. The phone report uses `Route:` and
+`Node: Not included`. CRC-failed decodes remain tentative; no encrypted route
+is represented as plaintext.

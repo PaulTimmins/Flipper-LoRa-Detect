@@ -29,6 +29,12 @@ int main(void) {
     assert(strstr(out, "Node: Not recovered"));
     assert(strstr(out, "Signal: Unavailable"));
     assert(strstr(out, "CRC OK; signature NOT checked"));
+    r.packet_type = 8;
+    strcpy(r.route_hint, "via CEAC>F883");
+    assert(lora_report_format(out, sizeof(out), &r, "Unknown", 0, 1000, "Path"));
+    assert(strstr(out, "Node: Not included"));
+    assert(strstr(out, "Route: via CEAC>F883"));
+    r.packet_type = -1;
     r.status = LoraPayloadHeaderFailed;
     assert(lora_report_format(out, sizeof(out), &r, "Unknown", 0, 1000, "Unknown"));
     assert(strstr(out, "Header not recovered; payload unknown"));

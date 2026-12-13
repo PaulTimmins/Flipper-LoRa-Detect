@@ -74,6 +74,9 @@ bool lora_node_cache_enrich(
     if(!cache || !packet || packet->status != LoraPayloadCrcOk || packet->crc_repaired ||
        !packet->payload_complete)
         return false;
+    /* PATH's visible outer route was already formatted by the payload parser.
+     * Replacing it with a first-hop name hint would hide the requested path. */
+    if(packet->packet_type == 8) return packet->route_hint[0] != 0;
     unsigned at;
     if(!payload_start(packet, &at)) return false;
     packet->route_hint[0] = 0;

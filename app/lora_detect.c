@@ -1766,6 +1766,14 @@ static void draw(Canvas* canvas, void* context) {
             shown = 1;
         const Heard* h = &m->heard[shown];
         if(m->details && (h->payload_state || h->event.sync == 0x12)) {
+            bool path_route = h->packet_type == 8 && !h->name[0] &&
+                              (!strncmp(h->detail, "via ", 4) ||
+                               !strncmp(h->detail, "0 hops ", 7));
+            unsigned path_split = 22;
+            if(path_route && strlen(h->detail) > path_split) {
+                while(path_split > 4 && h->detail[path_split - 1] != '>') --path_split;
+                if(path_split <= 4) path_split = 22;
+            }
             const char* status = h->payload_state == 4 ? "CRC OK / sig unchecked" :
                                  h->payload_state == 3 ? "Partial decode?" :
                                  h->payload_state == 2 ? "Header not recovered" :
@@ -1777,23 +1785,34 @@ static void draw(Canvas* canvas, void* context) {
                                  !m->decode_mode       ? "Decode: Off" :
                                  m->decode_available   ? "Unsupported PHY" :
                                                          "Decode: low memory";
-            snprintf(
-                text,
-                sizeof(text),
-                "%s%s",
-                h->packet_type >= 0 ? traffic_type(h->packet_type) : status,
-                h->packet_type >= 0 && h->payload_state != 4 ? "?" : "");
+            if(path_route)
+                snprintf(
+                    text, sizeof(text), "Path%s %ddBm %uB", h->payload_state == 4 ? "" : "?",
+                    h->rssi, h->payload_length);
+            else
+                snprintf(
+                    text,
+                    sizeof(text),
+                    "%s%s",
+                    h->packet_type >= 0 ? traffic_type(h->packet_type) : status,
+                    h->packet_type >= 0 && h->payload_state != 4 ? "?" : "");
             canvas_draw_str(canvas, 0, 30, text);
             snprintf(
                 text,
                 sizeof(text),
-                "%.22s",
+                "%.*s",
+                (int)path_split,
+                path_route          ? h->detail :
                 h->name[0]          ? h->name :
                 h->detail[0]        ? h->detail :
                 h->packet_type >= 0 ? "Name not recovered" :
                                       "");
             canvas_draw_str(canvas, 0, 41, text);
-            if(h->payload_state == 4)
+            if(path_route && strlen(h->detail) > 22)
+                snprintf(text, sizeof(text), "%.22s", h->detail + path_split);
+            else if(path_route)
+                snprintf(text, sizeof(text), "%s", h->payload_state == 4 ? "CRC OK" : "tentative");
+            else if(h->payload_state == 4)
                 snprintf(text, sizeof(text), "%ddBm %uB CRC OK", h->rssi, h->payload_length);
             else if(h->crc_corrections)
                 snprintf(

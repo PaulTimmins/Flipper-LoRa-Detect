@@ -27,7 +27,7 @@ size_t lora_report_format(
         "Channel: %s\nRoute: %s\nDetails: %s\nStatus: %s\nLength: %u bytes | Combined copies: %u\n\n",
         detected_at,
         traffic_type,
-        name[0] ? name : "Not recovered",
+        name[0] ? name : r->packet_type == 8 ? "Not included" : "Not recovered",
         signal,
         (unsigned long)(frequency / 1000000),
         (unsigned long)((frequency % 1000000) / 100),

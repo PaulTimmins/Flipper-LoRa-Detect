@@ -75,5 +75,10 @@ int main(void) {
     group.payload_complete = true;
     assert(lora_node_cache_enrich(&cache, &group, route_lookup, NULL));
     assert(!strcmp(group.route_hint, "CEAC PaulHouse?"));
+    LoraPayloadResult path = group;
+    path.packet_type = 8;
+    strcpy(path.route_hint, "via CEAC>F883");
+    assert(lora_node_cache_enrich(&cache, &path, route_lookup, NULL));
+    assert(!strcmp(path.route_hint, "via CEAC>F883"));
     puts("PASS advert cache name hints, anonymous source key, collision and CRC guard");
 }
