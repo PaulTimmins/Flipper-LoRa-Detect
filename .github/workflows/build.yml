@@ -16,6 +16,8 @@ jobs:
         firmware: ['1.4.3', '1.5.1']
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -61,6 +63,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
       - uses: actions/download-artifact@v4
         with:
           pattern: lora-detect-official-*
@@ -71,13 +75,13 @@ jobs:
           cp docs/INSTALL.md LICENSE release/
           cd release
           sha256sum lora_detect-*.fap channels.bin > SHA256SUMS.txt
-      - name: Publish experimental prerelease
+      - name: Publish LoRa Mesh TX prerelease
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           gh release create "$RELEASE_TAG" --verify-tag --prerelease \
-            --title "LoRa Detect $RELEASE_TAG — experimental" \
+            --title "LoRa Mesh TX $RELEASE_TAG — experimental" \
             --notes-file release/RELEASE_NOTES.md \
             release/lora_detect-*.fap release/channels.bin release/SHA256SUMS.txt release/INSTALL.md release/LICENSE

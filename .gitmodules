@@ -1,0 +1,3 @@
+[submodule "rx"]
+	path = rx
+	url = https://github.com/PaulTimmins/Flipper-LoRa-Detect-RX.git

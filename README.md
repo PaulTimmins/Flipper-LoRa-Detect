@@ -1,4 +1,6 @@
-# Flipper-LoRa-Detect
+# LoRa Mesh TX
+
+This is the experimental transmit and receive app. The separate [LoRa Detect receive-only repository](https://github.com/PaulTimmins/Flipper-LoRa-Detect-RX) is the source for the catalog candidate. Both repositories are public; this one is not the catalog submission. The apps have different IDs and can coexist on a Flipper Zero.
 
 Detect, identify, and in many cases fully decode **LoRa mesh traffic (MeshCore and
 Meshtastic) with a stock Flipper Zero**, even though its CC1101 radio can't demodulate LoRa.
@@ -7,6 +9,8 @@ It also experimentally **transmits MeshCore Public and Meshtastic LongFast messa
 using the same internal radio, with real-node reception demonstrated. No external
 LoRa module is involved.
 
+The repositories and shared-source update workflow are described in [docs/REPOSITORIES.md](docs/REPOSITORIES.md). Clone this repository with `git clone --recurse-submodules`.
+
 The goal is a quick answer to "is there a mesh around here worth getting my radio out
 for?". It turns out the Flipper can do a lot more than that.
 
@@ -14,7 +18,7 @@ for?". It turns out the Flipper can do a lot more than that.
 
 Download **lora_detect-1.5.1.fap** for official firmware 1.5.1, or **lora_detect-1.4.3.fap** for official 1.4.3, plus optional **channels.bin**, from [Releases](https://github.com/PaulTimmins/Flipper-LoRa-Detect/releases).
 In qFlipper File Manager, copy it to **SD Card → apps → Sub-GHz**, then launch
-**Apps → Sub-GHz → LoRa Detect** on your Flipper. No compiler, Python, or Codex needed.
+**Apps → Sub-GHz → LoRa Mesh TX** on your Flipper. No compiler, Python, or Codex needed.
 Copy `channels.bin` to **SD Card → apps_data → lora_detect** for catalogue-based
 MeshCore channel decoding.
 

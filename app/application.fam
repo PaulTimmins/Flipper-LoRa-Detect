@@ -1,6 +1,6 @@
 App(
     appid="lora_detect",
-    name="LoRa Detect",
+    name="LoRa Mesh TX",
     apptype=FlipperAppType.EXTERNAL,
     entry_point="lora_detect_app",
     requires=["gui"],
@@ -8,6 +8,6 @@ App(
     fap_category="Sub-GHz",
     fap_icon="lora_icon.png",
     fap_version="0.10.10",
-    fap_description="LoRa activity detector and experimental mesh test transmitter",
+    fap_description="LoRa mesh receiver and experimental transmitter",
     fap_author="flipper-lora-detect",
 )
