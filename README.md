@@ -472,7 +472,8 @@ on screen, `crc_repaired_tentative` in logs), because a 16-bit CRC match found
 after searching alternatives is not independent authentication. The three saved
 RAW captures did not yield a new repair; field recovery rate remains unmeasured.
 
-The on-device decoder uses integer cyclic correlation, soft deinterleaving/Hamming
+The on-device decoder derives its exact integer cyclic-correlation score vector
+from discriminator and preamble-template edge changes, then uses soft deinterleaving/Hamming
 correction, and CRC. It does not use FFTs or verify Ed25519 signatures. Most work is
 recovering symbols from the CC1101's one-bit discriminator samples. v0.5 replaces a
 linear pulse-history search per sample with binary search and shares bit-score work.

@@ -24,6 +24,7 @@ dist/
 /tests/test_node_cache
 /tests/test_node_index
 /tests/test_decode_policy
+/tests/test_edge_correlate
 
 # Device identity backups contain private keys; never publish them.
 identity.bin

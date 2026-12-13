@@ -12,6 +12,7 @@
 #include <string.h>
 #include <stdio.h>
 #include "protocol.h"
+#include "edge_correlate.h"
 
 #define N LORA_PAYLOAD_SAMPLES
 
@@ -660,33 +661,9 @@ static void symbol(LoraPayload* p) {
         p->active = false;
         return;
     }
-    /* The discriminator waveform is piecewise constant. Integrating a
-     * preamble-template prefix sum over its runs gives the exact cyclic
-     * correlation using integers, without FFT roundoff or a quadratic loop. */
-    uint16_t edges[64];
-    unsigned count = 0;
-    int initial = p->re[0] > 0 ? 1 : -1;
-    for(unsigned i = 1; i < N; ++i) {
-        if(p->re[i] != p->re[i - 1]) {
-            if(count == 64) {
-                finish(p, LoraPayloadDamaged);
-                return;
-            }
-            edges[count++] = i;
-        }
-    }
-    int32_t total = p->template_sum[N];
-    for(unsigned x = 0; x < N; ++x) {
-        int sign = initial;
-        int32_t correlation = initial * total;
-        for(unsigned j = 0; j < count; ++j) {
-            unsigned start = (edges[j] + x) % N;
-            int32_t sum = p->template_sum[x] - p->template_sum[start];
-            if(start > x) sum += total;
-            correlation -= 2 * sign * sum;
-            sign = -sign;
-        }
-        p->re[x] = (float)correlation / p->template_count;
+    if(!lora_edge_correlate(p->re, p->template_sum, p->template_count)) {
+        finish(p, LoraPayloadDamaged);
+        return;
     }
     unsigned peak = 0;
     for(unsigned j = 1; j < N; ++j)

@@ -238,6 +238,17 @@ reconnecting USB. Packet reception and performance under load still need a live 
 retains the preamble, which builds a 1024-point averaged discriminator template.
 Integer template-prefix sums perform cyclic correlation over constant-level pulse runs; soft Gray/deinterleave/Hamming
 decoding recovers explicit headers and payloads, followed by dewhitening and CRC.
+
+The current correlation kernel builds the same 1,024 shift scores by treating
+the captured discriminator waveform and averaged preamble template as two
+vectors of edge changes. The second difference of their cyclic correlation is
+nonzero only where an edge from each vector aligns. Adding those sparse events
+and integrating twice produces the exact former score at every shift, including
+all soft-decision alternatives, while reusing the existing sample buffer. This
+is a CPU optimization of the same one-bit observations, not an RF sensitivity
+claim. Randomized exact-score checks and saved MeshCore/LongFast replay outputs
+match the previous kernel. A representative Mac kernel benchmark measured
+roughly 4.7x less CPU time; on-device latency remains unmeasured.
 Decoder memory is fixed (~26 KB): prefix sums avoid FFT scratch storage and roundoff,
 and only the final 134 bytes need soft-metric history for advert combining. There is
 no unbounded correction search. Other PHYs retain the existing detection behavior.
