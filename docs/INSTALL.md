@@ -3,7 +3,7 @@
 1. Download **lora_detect-1.5.1.fap** for official firmware 1.5.1, or **lora_detect-1.4.3.fap** for official 1.4.3, plus **channels.bin**, from the [GitHub Releases page](https://github.com/PaulTimmins/Flipper-LoRa-Detect/releases). Expand **Assets** if needed. The Source code archives are for developers; they are not the app.
 2. Connect your Flipper Zero to your computer with USB and open [qFlipper](https://flipper.net/pages/downloads).
 3. Close any running app on the Flipper. In qFlipper, open **File Manager → SD Card → apps → Sub-GHz**. Create the Sub-GHz folder if it does not exist.
-4. Remove the old `lora_detect.fap` or earlier firmware-specific copy, then copy the file you downloaded into that folder.
+4. Remove the old `lora_detect.fap` or earlier firmware-specific copy. Rename the downloaded file to `lora_detect.fap`, then copy it into that folder. Keep only one LoRa Detect FAP there so the Apps menu has one entry.
 5. In File Manager, copy `channels.bin` to **SD Card → apps_data → lora_detect → channels.bin**. Create the folders if needed. The app still runs without this optional file.
 6. On the Flipper, open **Apps → Sub-GHz → LoRa Detect**.
 
