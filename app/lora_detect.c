@@ -624,7 +624,8 @@ static void payload_decoded(const LoraPayloadResult* raw, void* context) {
             h->crc_corrections = result->crc_corrections;
             h->packet_type = result->packet_type;
             h->copies = result->combined_copies;
-            if(result->packet_type == 17 && result->channel_name[0]) {
+            if((result->packet_type == 16 || result->packet_type == 17) &&
+               result->channel_name[0]) {
                 /* The channel identifies this chat; use both remaining lines
                  * for consecutive message text rather than repeating its type. */
                 snprintf(h->name, sizeof(h->name), "%.32s", result->channel_name);
@@ -1792,7 +1793,7 @@ static void draw(Canvas* canvas, void* context) {
                                  !m->decode_mode       ? "Decode: Off" :
                                  m->decode_available   ? "Unsupported PHY" :
                                                          "Decode: low memory";
-            if(h->packet_type == 17 && h->name[0])
+            if((h->packet_type == 16 || h->packet_type == 17) && h->name[0])
                 snprintf(text, sizeof(text), "%.22s", h->name);
             else if(path_route)
                 snprintf(
@@ -1806,7 +1807,7 @@ static void draw(Canvas* canvas, void* context) {
                     h->packet_type >= 0 ? traffic_type(h->packet_type) : status,
                     h->packet_type >= 0 && h->payload_state != 4 ? "?" : "");
             canvas_draw_str(canvas, 0, 30, text);
-            if(h->packet_type == 17 && h->name[0])
+            if((h->packet_type == 16 || h->packet_type == 17) && h->name[0])
                 snprintf(text, sizeof(text), "%.22s", h->detail);
             else
                 snprintf(
@@ -1836,11 +1837,11 @@ static void draw(Canvas* canvas, void* context) {
                     h->crc_corrections);
             else
                 snprintf(text, sizeof(text), "%ddBm %uB tentative", h->rssi, h->payload_length);
-            if(h->packet_type == 17 && h->name[0])
+            if((h->packet_type == 16 || h->packet_type == 17) && h->name[0])
                 snprintf(
                     text, sizeof(text), "%.22s",
                     strlen(h->detail) > 22 ? h->detail + 22 : "");
-            else if(h->packet_type == 16 || h->packet_type == 18 ||
+            else if(h->packet_type == 18 ||
                h->packet_type == 33 || h->packet_type == 46) {
                 /* Show the preview in place of the generic confidence line. */
                 snprintf(text, sizeof(text), "%.22s", h->detail);
