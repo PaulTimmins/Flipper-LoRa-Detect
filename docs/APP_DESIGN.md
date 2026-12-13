@@ -248,7 +248,18 @@ all soft-decision alternatives, while reusing the existing sample buffer. This
 is a CPU optimization of the same one-bit observations, not an RF sensitivity
 claim. Randomized exact-score checks and saved MeshCore/LongFast replay outputs
 match the previous kernel. A representative Mac kernel benchmark measured
-roughly 4.7x less CPU time; on-device latency remains unmeasured.
+roughly 4.7x less CPU time. A temporary official-1.5.1 Flipper app then ran
+1,000 correlations of the same synthetic edge pattern through both kernels:
+the former took 11,381 RTOS ticks and the edge-vector kernel 2,970 ticks
+(1,000 ticks/s, about 3.8x faster), with zero differences across the 1,024
+shift scores. This isolates correlation cost; full-packet latency and weak-RF
+recovery must be measured separately.
+
+The optimized main app was installed on official firmware 1.5.1 with both RX
+and decoder workers active. A live MeshCore private message displayed decoded
+text, and the user confirmed the app stayed responsive. This verifies the
+receive-to-display path, but does not compare packet error rates or range.
+
 Decoder memory is fixed (~26 KB): prefix sums avoid FFT scratch storage and roundoff,
 and only the final 134 bytes need soft-metric history for advert combining. There is
 no unbounded correction search. Other PHYs retain the existing detection behavior.
